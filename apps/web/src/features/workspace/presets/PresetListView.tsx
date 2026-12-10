@@ -1,11 +1,6 @@
 import type { PromptPresetDto } from "@parallax/shared";
-import { Check, Copy, Plus, Search, Trash2, X } from "lucide-react";
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Check, Copy, Plus, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
 import { ConfirmDialog } from "../shared/ConfirmDialog.tsx";
 import { CassiniArcs } from "../shared/Motifs.tsx";
@@ -15,7 +10,20 @@ import {
   OaButton,
   StageHeader,
 } from "../shared/Primitives.tsx";
+import {
+  ScopedSearchInput,
+  type SearchScope,
+  formatScopedEmptySearchText,
+  matchesPresetQuery,
+} from "../shared/ScopedSearchInput.tsx";
 import { useImeDebouncedSearch } from "../shared/useImeGuard.ts";
+import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
+
+const PRESET_SEARCH_PLACEHOLDERS: Readonly<Record<SearchScope, string>> = {
+  all: "搜索预设名称、段落标题或指令正文…",
+  title: "仅搜索预设名称或段落标题…",
+  content: "仅搜索指令正文…",
+};
 import {
   type PresetMutationResult,
   estimatePromptTokens,
@@ -28,6 +36,8 @@ export interface PresetListViewProps {
   readonly errorMessage?: string;
   readonly initialQuery: string;
   readonly onQueryChange: (query: string) => void;
+  readonly initialSearchScope?: SearchScope;
+  readonly onSearchScopeChange?: (scope: SearchScope) => void;
   readonly initialScrollTop: number;
   readonly onScrollTopChange: (scrollTop: number) => void;
   readonly onRetry: () => void;
@@ -47,6 +57,8 @@ export function PresetListView({
   errorMessage,
   initialQuery,
   onQueryChange,
+  initialSearchScope = "all",
+  onSearchScopeChange,
   initialScrollTop,
   onScrollTopChange,
   onRetry,
@@ -61,9 +73,8 @@ export function PresetListView({
     null,
   );
   const [deleteBusy, setDeleteBusy] = useState(false);
-
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const restoredScrollRef = useRef(false);
+  const [searchScope, setSearchScope] =
+    useState<SearchScope>(initialSearchScope);
 
   const search = useImeDebouncedSearch(initialQuery, 140);
 
@@ -72,17 +83,18 @@ export function PresetListView({
   }, [onQueryChange, search.debouncedValue]);
 
   useEffect(() => {
-    if (restoredScrollRef.current) {
-      return;
-    }
-    const el = scrollRef.current;
-    if (el && initialScrollTop > 0) {
-      el.scrollTop = initialScrollTop;
-    }
-    restoredScrollRef.current = true;
-  }, [initialScrollTop]);
+    onSearchScopeChange?.(searchScope);
+  }, [onSearchScopeChange, searchScope]);
 
-  const normalizedQuery = search.debouncedValue.trim().toLowerCase();
+  const { scrollRef, handleScroll } = useRestoreScroll({
+    scrollKey: "presets",
+    initialScrollTop,
+    isReady: !isInitialLoading || presets.length > 0,
+    onScrollTopChange,
+  });
+
+  const trimmedQuery = search.debouncedValue.trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
 
   const filtered = useMemo(() => {
     const sorted = [...presets].sort((a, b) => {
@@ -94,16 +106,10 @@ export function PresetListView({
     if (!normalizedQuery) {
       return sorted;
     }
-    return sorted.filter(
-      (preset) =>
-        preset.name.toLowerCase().includes(normalizedQuery) ||
-        preset.blocks.some(
-          (block) =>
-            block.name.toLowerCase().includes(normalizedQuery) ||
-            block.content.toLowerCase().includes(normalizedQuery),
-        ),
+    return sorted.filter((preset) =>
+      matchesPresetQuery(preset, normalizedQuery, searchScope),
     );
-  }, [normalizedQuery, presets]);
+  }, [normalizedQuery, presets, searchScope]);
 
   const isLastPreset = presets.length <= 1;
 
@@ -138,50 +144,25 @@ export function PresetListView({
 
       <div
         ref={scrollRef}
-        onScroll={(e) => onScrollTopChange(e.currentTarget.scrollTop)}
+        data-testid="preset-list-scroll"
+        onScroll={handleScroll}
         className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-8"
       >
         <div className="oa-optical-col oa-col">
           <div className="mb-5">
-            <label className="flex items-center gap-2 rounded-[var(--oa-r-card)] border border-[var(--oa-line-soft)] bg-[var(--oa-field)] px-3.5 py-2 transition-[border-color,background-color] duration-[140ms] focus-within:border-[var(--oa-line-hover)] focus-within:bg-[var(--oa-field-focus)]">
-              <Search
-                className="size-4 shrink-0 text-[var(--oa-ink-3)]"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                data-testid="preset-search-input"
-                value={search.inputValue}
-                aria-label="搜索提示词预设"
-                placeholder="搜索预设名称、段落标题或指令正文…"
-                onChange={(e) => search.setInputValue(e.target.value)}
-                {...search.ime.compositionProps}
-                onKeyDown={(e) => {
-                  if (search.ime.isConfirmBlocked(e)) {
-                    if (e.key === "Escape" || e.key === "Enter") {
-                      e.stopPropagation();
-                    }
-                    return;
-                  }
-                  if (e.key === "Escape" && search.inputValue.length > 0) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    search.setImmediate("");
-                  }
-                }}
-                className="min-w-0 flex-1 bg-transparent text-oa-body text-[var(--oa-ink-1)] placeholder:text-[var(--oa-ink-3)] focus:outline-none focus-visible:outline-none"
-              />
-              {search.inputValue.length > 0 ? (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => search.setImmediate("")}
-                  className="inline-flex size-5 items-center justify-center rounded-full text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
-                >
-                  <X className="size-3.5" aria-hidden="true" />
-                </button>
-              ) : null}
-            </label>
+            <ScopedSearchInput
+              value={search.inputValue}
+              onValueChange={search.setInputValue}
+              onClear={() => search.setImmediate("")}
+              scope={searchScope}
+              onScopeChange={setSearchScope}
+              ime={search.ime}
+              ariaLabel="搜索提示词预设"
+              scopeAriaLabel="预设搜索范围"
+              placeholder={PRESET_SEARCH_PLACEHOLDERS[searchScope]}
+              inputTestId="preset-search-input"
+              scopeTestIdPrefix="preset-search-scope"
+            />
           </div>
 
           {isInitialLoading && presets.length === 0 ? (
@@ -228,9 +209,18 @@ export function PresetListView({
           ) : filtered.length === 0 ? (
             <div className="py-16 text-center">
               <p className="text-oa-ctl text-[var(--oa-ink-2)]">
-                没有匹配「{search.debouncedValue.trim()}」的预设
+                {formatScopedEmptySearchText("预设", trimmedQuery, searchScope)}
               </p>
-              <div className="mt-4">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {trimmedQuery.length > 0 && searchScope !== "all" ? (
+                  <OaButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setSearchScope("all")}
+                  >
+                    改搜全部
+                  </OaButton>
+                ) : null}
                 <OaButton
                   variant="secondary"
                   size="sm"

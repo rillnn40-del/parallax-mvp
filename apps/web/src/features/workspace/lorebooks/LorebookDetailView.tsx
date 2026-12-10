@@ -4,6 +4,7 @@ import type {
   CreateLorebookInput,
   LorebookDto,
   LorebookEntryDto,
+  LorebookIndexJobStatus,
   LorebookStaticPrefixMode,
   UpdateLorebookInput,
 } from "@parallax/shared";
@@ -13,10 +14,8 @@ import {
   Download,
   Plus,
   RefreshCw,
-  Search,
   Settings2,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   useCallback,
@@ -49,17 +48,27 @@ import {
   LOREBOOK_STATIC_PREFIX_OPTIONS,
   LOREBOOK_STATIC_PREFIX_TITLE,
 } from "../shared/copy.ts";
+import {
+  ScopedSearchInput,
+  type SearchScope,
+  formatScopedEmptySearchText,
+} from "../shared/ScopedSearchInput.tsx";
 import { parseIntegerDraft } from "../shared/numberDraft.ts";
 import { useImeDebouncedSearch } from "../shared/useImeGuard.ts";
+import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 import type { DirtyGuardHandler } from "../shell/WorkspaceShell.tsx";
+import { LorebookIndexProgressBar } from "./LorebookIndexProgressBar.tsx";
 import {
   LOREBOOK_COMPACT_THRESHOLD,
   LOREBOOK_PAGE_SIZE,
+  LORE_ENABLED_FILTER_OPTIONS,
+  type LoreEnabledFilter,
   type LoreEntryStatusFilter,
   type LorebookMutationResult,
   entryMatchesQuery,
   entryMatchesStatus,
   getLoreEntryDisplayTitle,
+  matchesEnabledFilter,
   sortLoreEntries,
 } from "./useLorebooks.ts";
 
@@ -71,6 +80,19 @@ export interface LorebookDetailViewProps {
   readonly characters: readonly CharacterDto[];
   readonly initialQuery: string;
   readonly onQueryChange: (query: string) => void;
+  readonly initialSearchScope?: SearchScope;
+  readonly onSearchScopeChange?: (scope: SearchScope) => void;
+  readonly initialStatusFilter?: LoreEntryStatusFilter;
+  readonly onStatusFilterChange?: (filter: LoreEntryStatusFilter) => void;
+  readonly initialEnabledFilter?: LoreEnabledFilter;
+  readonly onEnabledFilterChange?: (filter: LoreEnabledFilter) => void;
+  readonly indexingJob?: LorebookIndexJobStatus | null;
+  readonly initialCompactOverride?: boolean | null;
+  readonly onCompactOverrideChange?: (compact: boolean | null) => void;
+  readonly initialVisibleCount?: number;
+  readonly onVisibleCountChange?: (count: number) => void;
+  readonly initialScrollTop?: number;
+  readonly onScrollTopChange?: (scrollTop: number) => void;
   readonly onBack: () => void;
   readonly onCreateLorebook: (
     input: CreateLorebookInput,
@@ -88,16 +110,27 @@ export interface LorebookDetailViewProps {
     entry: LorebookEntryDto,
     nextEnabled: boolean,
   ) => Promise<boolean>;
-  readonly onCreateEntry: (lorebookId: string, activeQuery: string) => void;
+  readonly onCreateEntry: (
+    lorebookId: string,
+    activeQuery: string,
+    activeScope?: SearchScope,
+  ) => void;
   readonly onOpenEntry: (
     lorebookId: string,
     entryId: string,
     activeQuery: string,
+    activeScope?: SearchScope,
   ) => void;
   readonly onCreatedNavigate: (createdId: string) => void;
   readonly onReloadLatest: () => Promise<unknown>;
   readonly onRegisterDirtyGuard: (handler: DirtyGuardHandler | null) => void;
 }
+
+const ENTRY_SEARCH_PLACEHOLDERS: Readonly<Record<SearchScope, string>> = {
+  all: "筛选词条标题、关键词或注入正文…",
+  title: "仅筛选词条标题…",
+  content: "仅筛选词条正文或关键词…",
+};
 
 const ENTRY_STATUS_OPTIONS: ReadonlyArray<{
   readonly value: LoreEntryStatusFilter;
@@ -629,6 +662,19 @@ export function LorebookDetailView({
   characters,
   initialQuery,
   onQueryChange,
+  initialSearchScope = "all",
+  onSearchScopeChange,
+  initialStatusFilter = "all",
+  onStatusFilterChange,
+  initialEnabledFilter = "all",
+  onEnabledFilterChange,
+  indexingJob = null,
+  initialCompactOverride = null,
+  onCompactOverrideChange,
+  initialVisibleCount = LOREBOOK_PAGE_SIZE,
+  onVisibleCountChange,
+  initialScrollTop = 0,
+  onScrollTopChange,
   onBack,
   onCreateLorebook,
   onUpdateLorebook,
@@ -643,13 +689,20 @@ export function LorebookDetailView({
   onReloadLatest,
   onRegisterDirtyGuard,
 }: LorebookDetailViewProps) {
-  const [statusFilter, setStatusFilter] = useState<LoreEntryStatusFilter>("all");
+  const [searchScope, setSearchScope] =
+    useState<SearchScope>(initialSearchScope);
+  const [statusFilter, setStatusFilter] =
+    useState<LoreEntryStatusFilter>(initialStatusFilter);
+  const [enabledFilter, setEnabledFilter] =
+    useState<LoreEnabledFilter>(initialEnabledFilter);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [compactOverride, setCompactOverride] = useState<boolean | null>(null);
-  const [visibleCount, setVisibleCount] = useState<number>(LOREBOOK_PAGE_SIZE);
+  const [compactOverride, setCompactOverride] = useState<boolean | null>(
+    initialCompactOverride,
+  );
+  const [visibleCount, setVisibleCount] = useState<number>(initialVisibleCount);
 
   const search = useImeDebouncedSearch(initialQuery, 140);
 
@@ -657,18 +710,62 @@ export function LorebookDetailView({
     onQueryChange(search.debouncedValue);
   }, [onQueryChange, search.debouncedValue]);
 
-  // Sync external URL `?q=` reset when navigating between books.
+  useEffect(() => {
+    onSearchScopeChange?.(searchScope);
+  }, [onSearchScopeChange, searchScope]);
+
+  useEffect(() => {
+    onStatusFilterChange?.(statusFilter);
+  }, [onStatusFilterChange, statusFilter]);
+
+  useEffect(() => {
+    onEnabledFilterChange?.(enabledFilter);
+  }, [enabledFilter, onEnabledFilterChange]);
+
+  useEffect(() => {
+    onCompactOverrideChange?.(compactOverride);
+  }, [compactOverride, onCompactOverrideChange]);
+
+  useEffect(() => {
+    onVisibleCountChange?.(visibleCount);
+  }, [onVisibleCountChange, visibleCount]);
+
+  // Sync external URL `?q=` reset when navigating between books without remounting.
   const prevBookIdRef = useRef<string | null>(lorebook?.id ?? null);
+  const trimmedQuery = search.debouncedValue.trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
+  const filterKey = `${normalizedQuery}\0${searchScope}\0${statusFilter}\0${enabledFilter}`;
+  const prevFilterKeyRef = useRef(filterKey);
+
   useEffect(() => {
     const nextId = lorebook?.id ?? null;
     if (prevBookIdRef.current !== nextId) {
       prevBookIdRef.current = nextId;
       search.setImmediate(initialQuery);
-      setStatusFilter("all");
-      setCompactOverride(null);
-      setVisibleCount(LOREBOOK_PAGE_SIZE);
+      setSearchScope(initialSearchScope);
+      setStatusFilter(initialStatusFilter);
+      setEnabledFilter(initialEnabledFilter);
+      setCompactOverride(initialCompactOverride);
+      setVisibleCount(initialVisibleCount);
+      prevFilterKeyRef.current = `${initialQuery.trim().toLowerCase()}\0${initialSearchScope}\0${initialStatusFilter}\0${initialEnabledFilter}`;
     }
-  }, [initialQuery, lorebook?.id, search]);
+  }, [
+    initialCompactOverride,
+    initialEnabledFilter,
+    initialQuery,
+    initialSearchScope,
+    initialStatusFilter,
+    initialVisibleCount,
+    lorebook?.id,
+    search,
+  ]);
+
+  const { scrollRef, handleScroll } = useRestoreScroll({
+    scrollKey: isCreate ? "lorebook-detail:new" : `lorebook-detail:${lorebook?.id ?? "pending"}`,
+    initialScrollTop: isCreate ? 0 : initialScrollTop,
+    isReady: isCreate || lorebook !== null,
+    onScrollTopChange: isCreate ? undefined : onScrollTopChange,
+  });
 
   const orderedEntries = useMemo(
     () => (lorebook ? sortLoreEntries(lorebook.entries) : []),
@@ -697,22 +794,45 @@ export function LorebookDetailView({
     };
   }, [orderedEntries]);
 
-  const trimmedQuery = search.debouncedValue.trim();
-  const normalizedQuery = trimmedQuery.toLowerCase();
-
-  // Reset pagination whenever search term or status filter changes.
+  // Reset pagination only when search term, search scope, or status filter actively changes (never on mount restore).
   useEffect(() => {
-    setVisibleCount(LOREBOOK_PAGE_SIZE);
-  }, [normalizedQuery, statusFilter]);
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      setVisibleCount(LOREBOOK_PAGE_SIZE);
+    }
+  }, [filterKey]);
+
+  const statusMatchedEntries = useMemo(
+    () =>
+      orderedEntries.filter((entry) => entryMatchesStatus(entry, statusFilter)),
+    [orderedEntries, statusFilter],
+  );
+
+  const enabledCounts = useMemo(() => {
+    let enabled = 0;
+    let disabled = 0;
+    for (const entry of statusMatchedEntries) {
+      if (entry.enabled) {
+        enabled += 1;
+      } else {
+        disabled += 1;
+      }
+    }
+    return {
+      all: statusMatchedEntries.length,
+      enabled,
+      disabled,
+    };
+  }, [statusMatchedEntries]);
 
   const filteredEntries = useMemo(
     () =>
-      orderedEntries.filter(
+      statusMatchedEntries.filter(
         (entry) =>
-          entryMatchesStatus(entry, statusFilter) &&
-          entryMatchesQuery(entry, normalizedQuery),
+          matchesEnabledFilter(entry.enabled, enabledFilter) &&
+          entryMatchesQuery(entry, normalizedQuery, searchScope),
       ),
-    [normalizedQuery, orderedEntries, statusFilter],
+    [enabledFilter, normalizedQuery, searchScope, statusMatchedEntries],
   );
 
   const isCompact =
@@ -808,7 +928,7 @@ export function LorebookDetailView({
                 variant="primary"
                 size="sm"
                 data-testid="lore-create-entry-btn"
-                onClick={() => onCreateEntry(lorebook.id, trimmedQuery)}
+                onClick={() => onCreateEntry(lorebook.id, trimmedQuery, searchScope)}
               >
                 <Plus className="size-3.5" aria-hidden="true" />
                 <span>新增词条</span>
@@ -835,7 +955,12 @@ export function LorebookDetailView({
           </div>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-3 pb-28 sm:px-8">
+        <div
+          ref={scrollRef}
+          data-testid="lorebook-detail-scroll"
+          onScroll={handleScroll}
+          className="min-h-0 flex-1 overflow-y-auto px-5 pt-3 pb-28 sm:px-8"
+        >
           <div className="oa-optical-col oa-col">
             {!isCreate && lorebook ? (
               <div className="mb-3 flex flex-wrap items-center gap-2 text-oa-meta text-[var(--oa-ink-3)]">
@@ -856,6 +981,14 @@ export function LorebookDetailView({
                   </OaBadge>
                 ) : null}
               </div>
+            ) : null}
+
+            {!isCreate && lorebook && indexingJob ? (
+              <LorebookIndexProgressBar
+                job={indexingJob}
+                variant="banner"
+                testId="lorebook-detail-progress"
+              />
             ) : null}
 
             <LorebookMetaFormBody
@@ -883,69 +1016,84 @@ export function LorebookDetailView({
               <>
                 {/* Entry search & status filter bar */}
                 <div className="mb-5 space-y-3">
-                  <label className="flex items-center gap-2 rounded-[var(--oa-r-card)] border border-[var(--oa-line-soft)] bg-[var(--oa-field)] px-3.5 py-2 transition-[border-color,background-color] duration-[140ms] focus-within:border-[var(--oa-line-hover)] focus-within:bg-[var(--oa-field-focus)]">
-                    <Search
-                      className="size-4 shrink-0 text-[var(--oa-ink-3)]"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="text"
-                      data-testid="lorebook-entry-search"
-                      value={search.inputValue}
-                      aria-label="筛选词条"
-                      placeholder="筛选词条标题、关键词或注入正文…"
-                      onChange={(e) => search.setInputValue(e.target.value)}
-                      {...search.ime.compositionProps}
-                      onKeyDown={(e) => {
-                        if (search.ime.isConfirmBlocked(e)) {
-                          if (e.key === "Escape" || e.key === "Enter") {
-                            e.stopPropagation();
-                          }
-                          return;
-                        }
-                        if (e.key === "Escape" && search.inputValue.length > 0) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          search.setImmediate("");
-                        }
-                      }}
-                      className="min-w-0 flex-1 bg-transparent text-oa-body text-[var(--oa-ink-1)] placeholder:text-[var(--oa-ink-3)] focus:outline-none focus-visible:outline-none"
-                    />
-                    {search.inputValue.length > 0 ? (
-                      <button
-                        type="button"
-                        aria-label="清空词条筛选"
-                        onClick={() => search.setImmediate("")}
-                        className="inline-flex size-5 items-center justify-center rounded-full text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
-                      >
-                        <X className="size-3.5" aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </label>
+                  <ScopedSearchInput
+                    value={search.inputValue}
+                    onValueChange={search.setInputValue}
+                    onClear={() => search.setImmediate("")}
+                    scope={searchScope}
+                    onScopeChange={setSearchScope}
+                    ime={search.ime}
+                    ariaLabel="筛选词条"
+                    clearAriaLabel="清空词条筛选"
+                    scopeAriaLabel="词条搜索范围"
+                    placeholder={ENTRY_SEARCH_PLACEHOLDERS[searchScope]}
+                    inputTestId="lorebook-entry-search"
+                    scopeTestIdPrefix="lore-entry-search-scope"
+                  />
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {ENTRY_STATUS_OPTIONS.map((opt) => {
-                      const selected = statusFilter === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          data-testid={`lore-status-${opt.value}`}
-                          aria-pressed={selected}
-                          onClick={() => setStatusFilter(opt.value)}
-                          className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-oa-meta transition-[background-color,border-color,color] duration-[140ms] ${
-                            selected
-                              ? "border-[var(--oa-gold-line)] bg-[var(--oa-gold-soft)] text-[var(--oa-gold)]"
-                              : "border-[var(--oa-line)] text-[var(--oa-ink-2)] hover:border-[var(--oa-line-hover)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                          <span className="oa-tnum text-oa-micro opacity-75">
-                            {String(counts[opt.value])}
-                          </span>
-                        </button>
-                      );
-                    })}
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+                    <div
+                      role="group"
+                      aria-label="按触发方式筛选词条"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      {ENTRY_STATUS_OPTIONS.map((opt) => {
+                        const selected = statusFilter === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-testid={`lore-status-${opt.value}`}
+                            aria-pressed={selected}
+                            onClick={() => setStatusFilter(opt.value)}
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-oa-meta transition-[background-color,border-color,color] duration-[140ms] ${
+                              selected
+                                ? "border-[var(--oa-gold-line)] bg-[var(--oa-gold-soft)] text-[var(--oa-gold)]"
+                                : "border-[var(--oa-line)] text-[var(--oa-ink-2)] hover:border-[var(--oa-line-hover)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            <span className="oa-tnum text-oa-micro opacity-75">
+                              {String(counts[opt.value])}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <span
+                      aria-hidden="true"
+                      className="hidden h-3.5 w-px bg-[var(--oa-rule)] sm:inline-block"
+                    />
+
+                    <div
+                      role="group"
+                      aria-label="按启用状态筛选词条"
+                      className="flex items-center gap-1"
+                    >
+                      {LORE_ENABLED_FILTER_OPTIONS.map((opt) => {
+                        const active = enabledFilter === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-testid={`lore-entry-enabled-${opt.value}`}
+                            aria-pressed={active}
+                            onClick={() => setEnabledFilter(opt.value)}
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-oa-meta transition-[background-color,color] duration-[120ms] ${
+                              active
+                                ? "bg-[var(--oa-gold-soft)] font-medium text-[var(--oa-gold)]"
+                                : "text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            <span className="oa-tnum text-oa-micro opacity-75">
+                              {String(enabledCounts[opt.value])}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
 
                     {orderedEntries.length > 0 ? (
                       <button
@@ -980,7 +1128,7 @@ export function LorebookDetailView({
                         <OaButton
                           variant="primary"
                           onClick={() =>
-                            onCreateEntry(lorebook.id, trimmedQuery)
+                            onCreateEntry(lorebook.id, trimmedQuery, searchScope)
                           }
                         >
                           <Plus className="size-3.5" aria-hidden="true" />
@@ -992,14 +1140,24 @@ export function LorebookDetailView({
                 ) : filteredEntries.length === 0 ? (
                   <div className="py-16 text-center">
                     <p className="text-oa-ctl text-[var(--oa-ink-2)]">
-                      没有符合当前筛选条件的词条
+                      {formatScopedEmptySearchText("词条", trimmedQuery, searchScope)}
                     </p>
-                    <div className="mt-4">
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      {trimmedQuery.length > 0 && searchScope !== "all" ? (
+                        <OaButton
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setSearchScope("all")}
+                        >
+                          改搜全部
+                        </OaButton>
+                      ) : null}
                       <OaButton
                         variant="secondary"
                         size="sm"
                         onClick={() => {
                           setStatusFilter("all");
+                          setEnabledFilter("all");
                           search.setImmediate("");
                         }}
                       >
@@ -1037,7 +1195,12 @@ export function LorebookDetailView({
                               type="button"
                               data-testid={`lore-entry-open-${entry.id}`}
                               onClick={() =>
-                                onOpenEntry(lorebook.id, entry.id, trimmedQuery)
+                                onOpenEntry(
+                                  lorebook.id,
+                                  entry.id,
+                                  trimmedQuery,
+                                  searchScope,
+                                )
                               }
                               className="min-w-0 flex-1 text-left focus-visible:outline-offset-4"
                             >

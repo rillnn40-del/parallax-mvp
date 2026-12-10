@@ -19,7 +19,7 @@ import {
   Shield,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ProviderSubTab } from "../navigation.ts";
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
 import { ModelCombobox } from "../shared/ModelCombobox.tsx";
@@ -34,6 +34,7 @@ import {
   StageHeader,
 } from "../shared/Primitives.tsx";
 import { useImeGuard } from "../shared/useImeGuard.ts";
+import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 import { MODEL_SLOT_META, PROVIDER_KIND_LABELS } from "./useProviders.ts";
 
 const PROVIDER_TAB_OPTIONS = [
@@ -71,8 +72,12 @@ export interface ProviderOverviewViewProps {
   readonly isInitialLoading: boolean;
   readonly isError: boolean;
   readonly errorMessage?: string;
+  readonly initialEndpointQuery?: string;
+  readonly onEndpointQueryChange?: (query: string) => void;
+  readonly initialProtocolFilter?: ProtocolFilter;
+  readonly onProtocolFilterChange?: (filter: ProtocolFilter) => void;
   readonly initialScrollTop: number;
-  readonly onScrollTopChange: (scrollTop: number) => void;
+  readonly onScrollTopChange: (scrollTop: number, tab: ProviderSubTab) => void;
   readonly onRetry: () => void;
   readonly onCreateProvider: () => void;
   readonly onOpenProvider: (providerId: string) => void;
@@ -115,6 +120,10 @@ export function ProviderOverviewView({
   isInitialLoading,
   isError,
   errorMessage,
+  initialEndpointQuery = "",
+  onEndpointQueryChange,
+  initialProtocolFilter = "all",
+  onProtocolFilterChange,
   initialScrollTop,
   onScrollTopChange,
   onRetry,
@@ -129,28 +138,38 @@ export function ProviderOverviewView({
     setInternalTab(next);
     onTabChange?.(next);
   };
-  const [endpointQuery, setEndpointQuery] = useState("");
-  const [deferredQuery, setDeferredQuery] = useState("");
-  const [protocolFilter, setProtocolFilter] = useState<ProtocolFilter>("all");
+  const [endpointQuery, setEndpointQuery] = useState(initialEndpointQuery);
+  const [deferredQuery, setDeferredQuery] = useState(initialEndpointQuery);
+  const [protocolFilter, setProtocolFilter] = useState<ProtocolFilter>(
+    initialProtocolFilter,
+  );
   const ime = useImeGuard();
   const [slotModelDrafts, setSlotModelDrafts] = useState<
     Readonly<Record<string, string>>
   >({});
   const [savingSlot, setSavingSlot] = useState<ModelSlot | null>(null);
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const restoredScrollRef = useRef(false);
+  useEffect(() => {
+    onEndpointQueryChange?.(deferredQuery);
+  }, [deferredQuery, onEndpointQueryChange]);
 
   useEffect(() => {
-    if (restoredScrollRef.current) {
-      return;
-    }
-    const el = scrollRef.current;
-    if (el && initialScrollTop > 0) {
-      el.scrollTop = initialScrollTop;
-    }
-    restoredScrollRef.current = true;
-  }, [initialScrollTop]);
+    onProtocolFilterChange?.(protocolFilter);
+  }, [onProtocolFilterChange, protocolFilter]);
+
+  const handleTabScrollTopChange = useCallback(
+    (scrollTop: number) => {
+      onScrollTopChange(scrollTop, currentTab);
+    },
+    [currentTab, onScrollTopChange],
+  );
+
+  const { scrollRef, handleScroll } = useRestoreScroll({
+    scrollKey: `providers:${currentTab}`,
+    initialScrollTop,
+    isReady: !isInitialLoading || providers.length > 0,
+    onScrollTopChange: handleTabScrollTopChange,
+  });
 
   const slotByName = useMemo(() => {
     const map = new Map<ModelSlot, ModelSlotBindingDto>();
@@ -336,7 +355,8 @@ export function ProviderOverviewView({
 
       <div
         ref={scrollRef}
-        onScroll={(e) => onScrollTopChange(e.currentTarget.scrollTop)}
+        data-testid="provider-overview-scroll"
+        onScroll={handleScroll}
         className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-8"
       >
         <div className="oa-optical-col oa-col space-y-10">

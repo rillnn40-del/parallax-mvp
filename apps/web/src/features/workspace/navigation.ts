@@ -33,6 +33,12 @@ export type StudioNavKey =
   | "presets"
   | "providers";
 
+import {
+  type SearchScopeParam,
+  parseSearchScope,
+  toSearchScopeParam,
+} from "./shared/ScopedSearchInput.tsx";
+
 export interface WorkspaceSearch {
   readonly view: WorkspaceView;
   readonly session?: string;
@@ -40,6 +46,7 @@ export interface WorkspaceSearch {
   readonly subId?: string;
   readonly tab?: string;
   readonly q?: string;
+  readonly scope?: SearchScopeParam;
   readonly pick?: "1";
 }
 
@@ -54,6 +61,7 @@ export interface WorkspaceRouteSearch {
   readonly subId?: string;
   readonly tab?: string;
   readonly q?: string;
+  readonly scope?: SearchScopeParam;
   readonly pick?: "1";
 }
 
@@ -103,6 +111,7 @@ export function parseWorkspaceSearch(
     tab = rawTab && PRESET_TAB_SET.has(rawTab) ? rawTab : undefined;
   }
   const q = readQueryTextParam(input.q);
+  const scope = toSearchScopeParam(parseSearchScope(input.scope));
   const pick: "1" | undefined =
     input.pick === "1" || input.pick === 1 || input.pick === true
       ? "1"
@@ -115,6 +124,7 @@ export function parseWorkspaceSearch(
     ...(subId !== undefined ? { subId } : {}),
     ...(tab !== undefined ? { tab } : {}),
     ...(q !== undefined ? { q } : {}),
+    ...(scope !== undefined ? { scope } : {}),
     ...(pick !== undefined ? { pick } : {}),
   };
 }
@@ -144,6 +154,7 @@ export function buildWorkspaceSearch(
     subId: next.subId,
     tab: next.tab,
     q: next.q,
+    scope: next.scope,
     pick: next.pick,
   });
 }
@@ -191,7 +202,12 @@ export function getParentViewSearch(current: WorkspaceSearch): WorkspaceSearch {
     case "lore-entry-edit":
       return current.id
         ? buildWorkspaceSearch(
-            { view: "lorebook-detail", id: current.id, q: current.q },
+            {
+              view: "lorebook-detail",
+              id: current.id,
+              q: current.q,
+              scope: current.scope,
+            },
             session,
           )
         : buildWorkspaceSearch({ view: "lorebooks" }, session);
@@ -267,6 +283,7 @@ export function isSameWorkspaceSearch(
     a.subId === b.subId &&
     a.tab === b.tab &&
     a.q === b.q &&
+    a.scope === b.scope &&
     a.pick === b.pick
   );
 }

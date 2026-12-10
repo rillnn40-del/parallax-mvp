@@ -16,10 +16,16 @@ import { useSessionStreamMap } from "../hooks/useSessionStreamMap.ts";
 import { LoreEntryEditView } from "../lorebooks/LoreEntryEditView.tsx";
 import { LorebookDetailView } from "../lorebooks/LorebookDetailView.tsx";
 import { LorebookLibraryView } from "../lorebooks/LorebookLibraryView.tsx";
-import { useLorebooks } from "../lorebooks/useLorebooks.ts";
+import { useLorebookIndexStatus } from "../lorebooks/useLorebookIndexStatus.ts";
+import {
+  type LoreEnabledFilter,
+  type LoreEntryStatusFilter,
+  type LorebookScopeFilter,
+  useLorebooks,
+} from "../lorebooks/useLorebooks.ts";
 import { MemoryEditView } from "../memory/MemoryEditView.tsx";
 import { MemoryStage } from "../memory/MemoryStage.tsx";
-import { useMemoryStage } from "../memory/useMemoryStage.ts";
+import { type MemoryPhaseFilter, useMemoryStage } from "../memory/useMemoryStage.ts";
 import { PersonaEditView } from "../personas/PersonaEditView.tsx";
 import { PersonaListView } from "../personas/PersonaListView.tsx";
 import { usePersonas } from "../personas/usePersonas.ts";
@@ -47,8 +53,19 @@ import {
 import { queryKeys } from "../../../lib/queryKeys.ts";
 import { ActionTooltip, ActionTooltipProvider } from "../shared/ActionTooltip.tsx";
 import { ConfirmDialog } from "../shared/ConfirmDialog.tsx";
+import {
+  type SearchScope,
+  toSearchScopeParam,
+} from "../shared/ScopedSearchInput.tsx";
 import { workspaceStorage } from "../shared/storage.ts";
 import { isEditableTarget, isImeConfirmBlocked } from "../shared/useImeGuard.ts";
+import {
+  type CharacterEditMemory,
+  type CharacterStatusFilter,
+  type ProviderProtocolFilter,
+  type WorkspaceViewMemory,
+  createWorkspaceViewMemory,
+} from "../shared/viewMemory.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.tsx";
 
@@ -120,9 +137,14 @@ export function WorkspaceShell({
     [dirtyGuardOverride],
   );
 
-  // Kept in shell memory so drill-down returns restore scroll and search filter without reload.
-  const scrollPositionsRef = useRef<Map<WorkspaceView, number>>(new Map());
-  const viewFiltersRef = useRef<Map<WorkspaceView, string>>(new Map());
+  // Kept in shell memory so drill-down returns restore scroll, filters, search scope, and pagination without reload.
+  const viewMemoryRef = useRef<WorkspaceViewMemory | null>(null);
+  if (viewMemoryRef.current === null) {
+    viewMemoryRef.current = createWorkspaceViewMemory();
+  }
+  const viewMemory = viewMemoryRef.current;
+  const latestSearchRef = useRef<WorkspaceSearch>(search);
+  latestSearchRef.current = search;
   const pendingFlashNodeRef = useRef<string | null>(null);
   const pendingStartChatCharRef = useRef<CharacterDto | null>(null);
   const prevViewRef = useRef<WorkspaceView>(search.view);
@@ -288,6 +310,7 @@ export function WorkspaceShell({
       commitNavigate(buildWorkspaceSearch({ view: "chat", session: sessionId }));
     },
     onSessionDeleted: (deletedId) => {
+      viewMemory.chatScrollTopBySession.delete(deletedId);
       setPinnedSessionIds((prev) => {
         if (!prev.includes(deletedId)) {
           return prev;
@@ -561,7 +584,48 @@ export function WorkspaceShell({
   });
   const characterMutations = useCharacters();
   const personaMutations = usePersonas();
-  const lorebookMutations = useLorebooks();
+  const notifyLoreIndexActivityRef = useRef<
+    | ((
+        lorebookId?: string,
+        kind?: "import" | "manual-enrich" | "background",
+      ) => void)
+    | null
+  >(null);
+  const clearLoreIndexBookRef = useRef<((lorebookId: string) => void) | null>(
+    null,
+  );
+  const lorebookMutations = useLorebooks({
+    onIndexActivity: (lorebookId, kind) => {
+      notifyLoreIndexActivityRef.current?.(lorebookId, kind);
+    },
+    onLorebookDeleted: (lorebookId) => {
+      clearLoreIndexBookRef.current?.(lorebookId);
+    },
+  });
+  const lorebookIndexStatus = useLorebookIndexStatus({
+    serverOffsetMs: data.serverOffsetMs,
+    suppressedManualBookIds: lorebookMutations.reindexingBookIds,
+  });
+  notifyLoreIndexActivityRef.current = lorebookIndexStatus.notifyActivity;
+  clearLoreIndexBookRef.current = lorebookIndexStatus.clearBook;
+  const { refresh: refreshLorebookIndexStatus } = lorebookIndexStatus;
+
+  useEffect(() => {
+    if (search.view === "lorebooks" || search.view === "lorebook-detail") {
+      void refreshLorebookIndexStatus();
+    }
+  }, [refreshLorebookIndexStatus, search.view]);
+
+  const handleImportCharacterFile = useCallback(
+    async (file: File) => {
+      const result = await characterMutations.importCharacterFile(file);
+      if (result.ok && result.character.embeddedBookEntryCount > 0) {
+        notifyLoreIndexActivityRef.current?.(undefined, "import");
+      }
+      return result;
+    },
+    [characterMutations],
+  );
   const presetMutations = usePresets();
   const providerMutations = useProviders();
 
@@ -709,70 +773,273 @@ export function WorkspaceShell({
           .length
       : null;
 
-  const handleLedgerQueryChange = useCallback((q: string) => {
-    viewFiltersRef.current.set("memory", q);
-  }, []);
+  const handleLedgerQueryChange = useCallback(
+    (q: string) => {
+      viewMemory.memory.query = q;
+    },
+    [viewMemory],
+  );
 
-  const handleLedgerScrollTopChange = useCallback((scrollTop: number) => {
-    scrollPositionsRef.current.set("memory", scrollTop);
-  }, []);
+  const handleLedgerPhaseFilterChange = useCallback(
+    (phaseFilter: MemoryPhaseFilter) => {
+      viewMemory.memory.phaseFilter = phaseFilter;
+    },
+    [viewMemory],
+  );
 
-  const handleCharactersQueryChange = useCallback((q: string) => {
-    viewFiltersRef.current.set("characters", q);
-  }, []);
+  const handleLedgerShowSupersededChange = useCallback(
+    (showSuperseded: boolean) => {
+      viewMemory.memory.showSuperseded = showSuperseded;
+    },
+    [viewMemory],
+  );
 
-  const handleCharactersScrollTopChange = useCallback((scrollTop: number) => {
-    scrollPositionsRef.current.set("characters", scrollTop);
-  }, []);
+  const handleLedgerScrollTopChange = useCallback(
+    (scrollTop: number) => {
+      viewMemory.memory.ledgerScrollTop = scrollTop;
+    },
+    [viewMemory],
+  );
 
-  const handlePersonasQueryChange = useCallback((q: string) => {
-    viewFiltersRef.current.set("personas", q);
-  }, []);
+  const handleCharactersQueryChange = useCallback(
+    (q: string) => {
+      viewMemory.characters.query = q;
+    },
+    [viewMemory],
+  );
 
-  const handlePersonasScrollTopChange = useCallback((scrollTop: number) => {
-    scrollPositionsRef.current.set("personas", scrollTop);
-  }, []);
+  const handleCharactersSearchScopeChange = useCallback(
+    (scope: SearchScope) => {
+      viewMemory.characters.searchScope = scope;
+    },
+    [viewMemory],
+  );
 
-  const handleLorebooksQueryChange = useCallback((q: string) => {
-    viewFiltersRef.current.set("lorebooks", q);
-  }, []);
+  const handleCharactersStatusFilterChange = useCallback(
+    (statusFilter: CharacterStatusFilter) => {
+      viewMemory.characters.statusFilter = statusFilter;
+    },
+    [viewMemory],
+  );
 
-  const handleLorebooksScrollTopChange = useCallback((scrollTop: number) => {
-    scrollPositionsRef.current.set("lorebooks", scrollTop);
-  }, []);
+  const handleCharactersScrollTopChange = useCallback(
+    (scrollTop: number) => {
+      viewMemory.characters.scrollTop = scrollTop;
+    },
+    [viewMemory],
+  );
 
-  const handlePresetsQueryChange = useCallback((q: string) => {
-    viewFiltersRef.current.set("presets", q);
-  }, []);
+  const handlePersonasQueryChange = useCallback(
+    (q: string) => {
+      viewMemory.personas.query = q;
+    },
+    [viewMemory],
+  );
 
-  const handlePresetsScrollTopChange = useCallback((scrollTop: number) => {
-    scrollPositionsRef.current.set("presets", scrollTop);
-  }, []);
+  const handlePersonasSearchScopeChange = useCallback(
+    (scope: SearchScope) => {
+      viewMemory.personas.searchScope = scope;
+    },
+    [viewMemory],
+  );
 
-  const handleProvidersScrollTopChange = useCallback((scrollTop: number) => {
-    scrollPositionsRef.current.set("providers", scrollTop);
-  }, []);
+  const handlePersonasScrollTopChange = useCallback(
+    (scrollTop: number) => {
+      viewMemory.personas.scrollTop = scrollTop;
+    },
+    [viewMemory],
+  );
+
+  const handleLorebooksQueryChange = useCallback(
+    (q: string) => {
+      viewMemory.lorebooks.query = q;
+    },
+    [viewMemory],
+  );
+
+  const handleLorebooksSearchScopeChange = useCallback(
+    (scope: SearchScope) => {
+      viewMemory.lorebooks.searchScope = scope;
+    },
+    [viewMemory],
+  );
+
+  const handleLorebooksScopeFilterChange = useCallback(
+    (scopeFilter: LorebookScopeFilter) => {
+      viewMemory.lorebooks.scopeFilter = scopeFilter;
+    },
+    [viewMemory],
+  );
+
+  const handleLorebooksEnabledFilterChange = useCallback(
+    (enabledFilter: LoreEnabledFilter) => {
+      viewMemory.lorebooks.enabledFilter = enabledFilter;
+    },
+    [viewMemory],
+  );
+
+  const handleLorebooksScrollTopChange = useCallback(
+    (scrollTop: number) => {
+      viewMemory.lorebooks.scrollTop = scrollTop;
+    },
+    [viewMemory],
+  );
+
+  const handlePresetsQueryChange = useCallback(
+    (q: string) => {
+      viewMemory.presets.query = q;
+    },
+    [viewMemory],
+  );
+
+  const handlePresetsSearchScopeChange = useCallback(
+    (scope: SearchScope) => {
+      viewMemory.presets.searchScope = scope;
+    },
+    [viewMemory],
+  );
+
+  const handlePresetsScrollTopChange = useCallback(
+    (scrollTop: number) => {
+      viewMemory.presets.scrollTop = scrollTop;
+    },
+    [viewMemory],
+  );
+
+  const handleProvidersEndpointQueryChange = useCallback(
+    (query: string) => {
+      viewMemory.providers.endpointQuery = query;
+    },
+    [viewMemory],
+  );
+
+  const handleProvidersProtocolFilterChange = useCallback(
+    (protocolFilter: ProviderProtocolFilter) => {
+      viewMemory.providers.protocolFilter = protocolFilter;
+    },
+    [viewMemory],
+  );
+
+  const handleProvidersScrollTopChange = useCallback(
+    (scrollTop: number, tab: ProviderSubTab) => {
+      viewMemory.providers.scrollTopByTab[tab] = scrollTop;
+    },
+    [viewMemory],
+  );
+
+  const syncLorebookDetailSearch = useCallback(
+    (patch: { readonly q?: string; readonly scope?: SearchScope }) => {
+      const current = latestSearchRef.current;
+      if (current.view !== "lorebook-detail" || !current.id) {
+        return;
+      }
+      const nextQ =
+        patch.q !== undefined
+          ? patch.q.trim().length > 0
+            ? patch.q
+            : undefined
+          : current.q;
+      const nextScope =
+        patch.scope !== undefined
+          ? toSearchScopeParam(patch.scope)
+          : current.scope;
+      if (patch.scope !== undefined) {
+        viewMemory.patchLorebookDetail(current.id, {
+          searchScope: patch.scope,
+        });
+      }
+      if ((current.q ?? undefined) === nextQ && current.scope === nextScope) {
+        return;
+      }
+      const nextSearch = buildWorkspaceSearch(
+        {
+          view: "lorebook-detail",
+          id: current.id,
+          q: nextQ,
+          scope: nextScope,
+        },
+        resolvedSessionId,
+      );
+      latestSearchRef.current = nextSearch;
+      commitNavigate(nextSearch, true);
+    },
+    [commitNavigate, resolvedSessionId, viewMemory],
+  );
 
   const handleLorebookDetailQueryChange = useCallback(
     (q: string) => {
-      if (search.view !== "lorebook-detail" || !search.id) {
-        return;
-      }
-      const trimmed = q.trim();
-      const nextQ = trimmed.length > 0 ? trimmed : undefined;
-      if ((search.q ?? undefined) === nextQ) {
-        return;
-      }
-      commitNavigate(
-        buildWorkspaceSearch(
-          { view: "lorebook-detail", id: search.id, q: nextQ },
-          resolvedSessionId,
-        ),
-        true,
-      );
+      syncLorebookDetailSearch({ q });
     },
-    [commitNavigate, resolvedSessionId, search.id, search.q, search.view],
+    [syncLorebookDetailSearch],
   );
+
+  const handleLorebookDetailSearchScopeChange = useCallback(
+    (scope: SearchScope) => {
+      syncLorebookDetailSearch({ scope });
+    },
+    [syncLorebookDetailSearch],
+  );
+
+  const detailLorebookId =
+    search.view === "lorebook-detail" ? (search.id ?? null) : null;
+  const lorebookDetailState = detailLorebookId
+    ? viewMemory.getLorebookDetail(detailLorebookId)
+    : null;
+
+  const lorebookDetailHandlers = useMemo(() => {
+    if (!detailLorebookId) {
+      return null;
+    }
+    return {
+      onStatusFilterChange: (statusFilter: LoreEntryStatusFilter) => {
+        viewMemory.patchLorebookDetail(detailLorebookId, { statusFilter });
+      },
+      onEnabledFilterChange: (enabledFilter: LoreEnabledFilter) => {
+        viewMemory.patchLorebookDetail(detailLorebookId, { enabledFilter });
+      },
+      onCompactOverrideChange: (compactOverride: boolean | null) => {
+        viewMemory.patchLorebookDetail(detailLorebookId, { compactOverride });
+      },
+      onVisibleCountChange: (visibleCount: number) => {
+        viewMemory.patchLorebookDetail(detailLorebookId, { visibleCount });
+      },
+      onScrollTopChange: (scrollTop: number) => {
+        viewMemory.patchLorebookDetail(detailLorebookId, { scrollTop });
+      },
+    };
+  }, [detailLorebookId, viewMemory]);
+
+  const editCharacterId =
+    search.view === "character-edit" ? (search.id ?? null) : null;
+  const characterEditState = editCharacterId
+    ? viewMemory.getCharacterEdit(editCharacterId)
+    : null;
+
+  const characterEditHandlers = useMemo(() => {
+    if (!editCharacterId) {
+      return null;
+    }
+    return {
+      onTabChange: (activeTab: CharacterEditMemory["activeTab"]) => {
+        viewMemory.patchCharacterEdit(editCharacterId, { activeTab });
+      },
+      onScrollTopChange: (scrollTop: number) => {
+        viewMemory.patchCharacterEdit(editCharacterId, { scrollTop });
+      },
+    };
+  }, [editCharacterId, viewMemory]);
+
+  const handleChatScrollTopChange = useCallback(
+    (scrollTop: number) => {
+      if (resolvedSessionId) {
+        viewMemory.chatScrollTopBySession.set(resolvedSessionId, scrollTop);
+      }
+    },
+    [resolvedSessionId, viewMemory],
+  );
+
+  const activeProviderTab: ProviderSubTab =
+    search.tab === "endpoints" ? "endpoints" : "slots";
 
   const expandRailButton = (
     <ActionTooltip
@@ -822,6 +1089,7 @@ export function WorkspaceShell({
           personaCount={personas.length}
           memoryCount={memoryCount}
           lorebookCount={data.lorebooks ? data.lorebooks.length : null}
+          lorebookIndexingSummary={lorebookIndexStatus.sidebarSummary}
           presetCount={data.presets ? data.presets.length : null}
           hasConnectedProvider={hasConnectedProvider}
           pinnedSessionIds={pinnedSessionIds}
@@ -1176,6 +1444,12 @@ export function WorkspaceShell({
                     ),
                   );
                 }}
+                initialScrollTop={
+                  resolvedSessionId
+                    ? viewMemory.chatScrollTopBySession.get(resolvedSessionId)
+                    : undefined
+                }
+                onScrollTopChange={handleChatScrollTopChange}
               />
             )
           ) : search.view === "memory" ? (
@@ -1208,9 +1482,13 @@ export function WorkspaceShell({
               }
               pendingExtractionCount={data.pendingExtractionCount}
               serverOffsetMs={data.serverOffsetMs}
-              initialLedgerQuery={viewFiltersRef.current.get("memory") ?? ""}
+              initialPhaseFilter={viewMemory.memory.phaseFilter}
+              onPhaseFilterChange={handleLedgerPhaseFilterChange}
+              initialShowSuperseded={viewMemory.memory.showSuperseded}
+              onShowSupersededChange={handleLedgerShowSupersededChange}
+              initialLedgerQuery={viewMemory.memory.query}
               onLedgerQueryChange={handleLedgerQueryChange}
-              initialLedgerScrollTop={scrollPositionsRef.current.get("memory") ?? 0}
+              initialLedgerScrollTop={viewMemory.memory.ledgerScrollTop}
               onLedgerScrollTopChange={handleLedgerScrollTopChange}
               onRetryMemories={() => void data.sessionMemoriesQuery.refetch()}
               onCreateMemory={() => {
@@ -1275,14 +1553,17 @@ export function WorkspaceShell({
                   : undefined
               }
               isImporting={characterMutations.isImporting}
-              initialQuery={viewFiltersRef.current.get("characters") ?? ""}
+              initialQuery={viewMemory.characters.query}
               onQueryChange={handleCharactersQueryChange}
-              initialScrollTop={
-                scrollPositionsRef.current.get("characters") ?? 0
-              }
+              initialSearchScope={viewMemory.characters.searchScope}
+              onSearchScopeChange={handleCharactersSearchScopeChange}
+              initialStatusFilter={viewMemory.characters.statusFilter}
+              onStatusFilterChange={handleCharactersStatusFilterChange}
+              initialScrollTop={viewMemory.characters.scrollTop}
               onScrollTopChange={handleCharactersScrollTopChange}
               onRetry={() => void data.bootstrapQuery.refetch()}
               onOpenCharacter={(characterId) => {
+                viewMemory.clearCharacterEdit(characterId);
                 requestNavigate(
                   buildWorkspaceSearch(
                     { view: "character-edit", id: characterId },
@@ -1298,10 +1579,11 @@ export function WorkspaceShell({
                   ),
                 );
               }}
-              onImportFile={characterMutations.importCharacterFile}
+              onImportFile={handleImportCharacterFile}
             />
           ) : search.view === "character-edit" ? (
             <CharacterEditView
+              key={search.id ?? "new"}
               character={editingCharacter}
               isCreate={!search.id}
               isMissing={
@@ -1311,6 +1593,10 @@ export function WorkspaceShell({
               }
               boundLorebooks={editingCharacterLorebooks}
               sessionCount={editingCharacterSessionCount}
+              initialTab={characterEditState?.activeTab}
+              onTabChange={characterEditHandlers?.onTabChange}
+              initialScrollTop={characterEditState?.scrollTop}
+              onScrollTopChange={characterEditHandlers?.onScrollTopChange}
               onBack={() => {
                 requestNavigate(
                   buildWorkspaceSearch(
@@ -1325,6 +1611,7 @@ export function WorkspaceShell({
               onExport={characterMutations.exportCharacter}
               onStartChat={handleStartChatWithCharacter}
               onOpenLorebook={(lorebookId) => {
+                viewMemory.clearLorebookDetail(lorebookId);
                 requestNavigate(
                   buildWorkspaceSearch(
                     { view: "lorebook-detail", id: lorebookId },
@@ -1378,9 +1665,11 @@ export function WorkspaceShell({
                   ? data.bootstrapQuery.error.message
                   : undefined
               }
-              initialQuery={viewFiltersRef.current.get("personas") ?? ""}
+              initialQuery={viewMemory.personas.query}
               onQueryChange={handlePersonasQueryChange}
-              initialScrollTop={scrollPositionsRef.current.get("personas") ?? 0}
+              initialSearchScope={viewMemory.personas.searchScope}
+              onSearchScopeChange={handlePersonasSearchScopeChange}
+              initialScrollTop={viewMemory.personas.scrollTop}
               onScrollTopChange={handlePersonasScrollTopChange}
               onRetry={() => void data.bootstrapQuery.refetch()}
               onBackToChat={() => {
@@ -1489,20 +1778,33 @@ export function WorkspaceShell({
                   : undefined
               }
               isImporting={lorebookMutations.isImporting}
-              initialQuery={viewFiltersRef.current.get("lorebooks") ?? ""}
+              initialQuery={viewMemory.lorebooks.query}
               onQueryChange={handleLorebooksQueryChange}
-              initialScrollTop={
-                scrollPositionsRef.current.get("lorebooks") ?? 0
-              }
+              initialSearchScope={viewMemory.lorebooks.searchScope}
+              onSearchScopeChange={handleLorebooksSearchScopeChange}
+              initialScopeFilter={viewMemory.lorebooks.scopeFilter}
+              onScopeFilterChange={handleLorebooksScopeFilterChange}
+              initialEnabledFilter={viewMemory.lorebooks.enabledFilter}
+              onEnabledFilterChange={handleLorebooksEnabledFilterChange}
+              indexingJobsByBookId={lorebookIndexStatus.visibleJobsByBookId}
+              initialScrollTop={viewMemory.lorebooks.scrollTop}
               onScrollTopChange={handleLorebooksScrollTopChange}
               onRetry={() => void data.lorebooksQuery.refetch()}
-              onOpenLorebook={(lorebookId, searchQuery) => {
+              onOpenLorebook={(lorebookId, searchQuery, searchScope) => {
+                const effectiveScope: SearchScope = searchQuery
+                  ? (searchScope ?? "all")
+                  : "all";
+                viewMemory.clearLorebookDetail(lorebookId);
+                viewMemory.patchLorebookDetail(lorebookId, {
+                  searchScope: effectiveScope,
+                });
                 requestNavigate(
                   buildWorkspaceSearch(
                     {
                       view: "lorebook-detail",
                       id: lorebookId,
                       q: searchQuery,
+                      scope: toSearchScopeParam(effectiveScope),
                     },
                     resolvedSessionId,
                   ),
@@ -1523,6 +1825,7 @@ export function WorkspaceShell({
             />
           ) : search.view === "lorebook-detail" ? (
             <LorebookDetailView
+              key={search.id ?? "new"}
               lorebook={activeLorebook}
               isCreate={!search.id}
               isMissing={
@@ -1534,6 +1837,31 @@ export function WorkspaceShell({
               characters={characters}
               initialQuery={search.q ?? ""}
               onQueryChange={handleLorebookDetailQueryChange}
+              initialSearchScope={
+                search.scope ?? lorebookDetailState?.searchScope ?? "all"
+              }
+              onSearchScopeChange={handleLorebookDetailSearchScopeChange}
+              initialStatusFilter={lorebookDetailState?.statusFilter}
+              onStatusFilterChange={lorebookDetailHandlers?.onStatusFilterChange}
+              initialEnabledFilter={lorebookDetailState?.enabledFilter}
+              onEnabledFilterChange={
+                lorebookDetailHandlers?.onEnabledFilterChange
+              }
+              indexingJob={
+                activeLorebook
+                  ? (lorebookIndexStatus.visibleJobsByBookId.get(
+                      activeLorebook.id,
+                    ) ?? null)
+                  : null
+              }
+              initialCompactOverride={lorebookDetailState?.compactOverride}
+              onCompactOverrideChange={
+                lorebookDetailHandlers?.onCompactOverrideChange
+              }
+              initialVisibleCount={lorebookDetailState?.visibleCount}
+              onVisibleCountChange={lorebookDetailHandlers?.onVisibleCountChange}
+              initialScrollTop={lorebookDetailState?.scrollTop}
+              onScrollTopChange={lorebookDetailHandlers?.onScrollTopChange}
               onBack={() => {
                 setPendingLorebookCharId(null);
                 requestNavigate(
@@ -1550,24 +1878,28 @@ export function WorkspaceShell({
               onReindexLorebook={lorebookMutations.reindexLorebook}
               isReindexing={
                 activeLorebook !== null &&
-                lorebookMutations.reindexingBookIds.has(activeLorebook.id)
+                (lorebookMutations.reindexingBookIds.has(activeLorebook.id) ||
+                  lorebookIndexStatus.enrichingBookIds.has(activeLorebook.id))
               }
               onToggleEntryEnabled={
                 lorebookMutations.toggleEntryEnabledOptimistic
               }
-              onCreateEntry={(lorebookId, activeQuery) => {
+              onCreateEntry={(lorebookId, activeQuery, activeScope) => {
                 requestNavigate(
                   buildWorkspaceSearch(
                     {
                       view: "lore-entry-edit",
                       id: lorebookId,
                       q: activeQuery || undefined,
+                      scope: activeScope
+                        ? toSearchScopeParam(activeScope)
+                        : undefined,
                     },
                     resolvedSessionId,
                   ),
                 );
               }}
-              onOpenEntry={(lorebookId, entryId, activeQuery) => {
+              onOpenEntry={(lorebookId, entryId, activeQuery, activeScope) => {
                 requestNavigate(
                   buildWorkspaceSearch(
                     {
@@ -1575,6 +1907,9 @@ export function WorkspaceShell({
                       id: lorebookId,
                       subId: entryId,
                       q: activeQuery || undefined,
+                      scope: activeScope
+                        ? toSearchScopeParam(activeScope)
+                        : undefined,
                     },
                     resolvedSessionId,
                   ),
@@ -1604,6 +1939,7 @@ export function WorkspaceShell({
                 (!activeLorebook || (Boolean(search.subId) && !activeLoreEntry))
               }
               activeQuery={search.q ?? ""}
+              activeSearchScope={search.scope ?? "all"}
               onBack={() => {
                 requestNavigate(
                   search.id
@@ -1612,6 +1948,7 @@ export function WorkspaceShell({
                           view: "lorebook-detail",
                           id: search.id,
                           q: search.q,
+                          scope: search.scope,
                         },
                         resolvedSessionId,
                       )
@@ -1632,6 +1969,7 @@ export function WorkspaceShell({
                       id: search.id,
                       subId: entryId,
                       q: search.q,
+                      scope: search.scope,
                     },
                     resolvedSessionId,
                   ),
@@ -1654,9 +1992,11 @@ export function WorkspaceShell({
                   ? data.presetsQuery.error.message
                   : undefined
               }
-              initialQuery={viewFiltersRef.current.get("presets") ?? ""}
+              initialQuery={viewMemory.presets.query}
               onQueryChange={handlePresetsQueryChange}
-              initialScrollTop={scrollPositionsRef.current.get("presets") ?? 0}
+              initialSearchScope={viewMemory.presets.searchScope}
+              onSearchScopeChange={handlePresetsSearchScopeChange}
+              initialScrollTop={viewMemory.presets.scrollTop}
               onScrollTopChange={handlePresetsScrollTopChange}
               onRetry={() => void data.presetsQuery.refetch()}
               onCreatePreset={() => {
@@ -1723,10 +2063,9 @@ export function WorkspaceShell({
             />
           ) : search.view === "providers" ? (
             <ProviderOverviewView
-              activeTab={
-                search.tab === "endpoints" ? "endpoints" : "slots"
-              }
+              activeTab={activeProviderTab}
               onTabChange={(nextTab: ProviderSubTab) => {
+                viewMemory.providers.lastTab = nextTab;
                 commitNavigate(
                   buildWorkspaceSearch(
                     { view: "providers", tab: nextTab },
@@ -1753,12 +2092,17 @@ export function WorkspaceShell({
                   ? data.bootstrapQuery.error.message
                   : undefined
               }
+              initialEndpointQuery={viewMemory.providers.endpointQuery}
+              onEndpointQueryChange={handleProvidersEndpointQueryChange}
+              initialProtocolFilter={viewMemory.providers.protocolFilter}
+              onProtocolFilterChange={handleProvidersProtocolFilterChange}
               initialScrollTop={
-                scrollPositionsRef.current.get("providers") ?? 0
+                viewMemory.providers.scrollTopByTab[activeProviderTab]
               }
               onScrollTopChange={handleProvidersScrollTopChange}
               onRetry={() => void data.bootstrapQuery.refetch()}
               onCreateProvider={() => {
+                viewMemory.providers.lastTab = activeProviderTab;
                 requestNavigate(
                   buildWorkspaceSearch(
                     { view: "provider-edit" },
@@ -1767,6 +2111,7 @@ export function WorkspaceShell({
                 );
               }}
               onOpenProvider={(providerId) => {
+                viewMemory.providers.lastTab = activeProviderTab;
                 requestNavigate(
                   buildWorkspaceSearch(
                     { view: "provider-edit", id: providerId },
@@ -1806,7 +2151,7 @@ export function WorkspaceShell({
               onBack={() => {
                 requestNavigate(
                   buildWorkspaceSearch(
-                    { view: "providers" },
+                    { view: "providers", tab: viewMemory.providers.lastTab },
                     resolvedSessionId,
                   ),
                 );

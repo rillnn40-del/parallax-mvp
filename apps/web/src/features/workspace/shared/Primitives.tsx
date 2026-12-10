@@ -62,6 +62,8 @@ export interface SegmentedOption<T extends string> {
   readonly value: T;
   readonly label: string;
   readonly liveDot?: boolean;
+  readonly pulseDot?: boolean;
+  readonly title?: string;
   readonly testId?: string;
   readonly disabled?: boolean;
 }
@@ -105,6 +107,7 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="tab"
             data-testid={opt.testId}
+            title={opt.title}
             aria-selected={selected}
             disabled={opt.disabled}
             onClick={() => {
@@ -120,7 +123,12 @@ export function SegmentedControl<T extends string>({
                 : "text-[var(--oa-ink-3)] hover:text-[var(--oa-ink-1)]"
             }`}
           >
-            {opt.liveDot ? (
+            {opt.pulseDot ? (
+              <span
+                aria-hidden="true"
+                className="oa-pulse-dot size-[5px] shrink-0 rounded-full bg-[var(--oa-cyan)]"
+              />
+            ) : opt.liveDot ? (
               <span
                 aria-hidden="true"
                 className={`size-1.5 shrink-0 rounded-full ${

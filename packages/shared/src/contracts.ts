@@ -1077,6 +1077,46 @@ export const LorebookReindexResponseSchema = v.object({
   serverNowMs: v.number(),
 });
 
+export const LorebookIndexJobKindSchema = v.picklist(["vector", "enrich"]);
+export const LorebookIndexJobTriggerSchema = v.picklist([
+  "manual",
+  "import",
+  "background",
+]);
+export const LorebookIndexJobPhaseSchema = v.picklist([
+  "queued",
+  "enriching",
+  "embedding",
+  "completed",
+  "failed",
+]);
+
+export const LorebookIndexJobStatusSchema = v.object({
+  jobId: v.pipe(v.number(), v.integer(), v.minValue(1)),
+  lorebookId: v.string(),
+  bookName: v.string(),
+  kind: LorebookIndexJobKindSchema,
+  trigger: LorebookIndexJobTriggerSchema,
+  phase: LorebookIndexJobPhaseSchema,
+  done: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  total: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  currentTitle: v.nullable(v.string()),
+  enriched: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  embedded: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  reused: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  failed: v.pipe(v.number(), v.integer(), v.minValue(0)),
+  hasEmbeddingModel: v.boolean(),
+  errorCode: v.nullable(v.string()),
+  startedAtMs: v.number(),
+  updatedAtMs: v.number(),
+  finishedAtMs: v.nullable(v.number()),
+});
+
+export const LorebookIndexStatusResponseSchema = v.object({
+  jobs: v.array(LorebookIndexJobStatusSchema),
+  serverNowMs: v.number(),
+});
+
 export const LorebookDtoSchema = v.object({
   id: v.string(),
   name: v.string(),
@@ -1741,6 +1781,21 @@ export type LorebookStaticPrefixMode = v.InferOutput<
 >;
 export type LorebookReindexResponse = v.InferOutput<
   typeof LorebookReindexResponseSchema
+>;
+export type LorebookIndexJobKind = v.InferOutput<
+  typeof LorebookIndexJobKindSchema
+>;
+export type LorebookIndexJobTrigger = v.InferOutput<
+  typeof LorebookIndexJobTriggerSchema
+>;
+export type LorebookIndexJobPhase = v.InferOutput<
+  typeof LorebookIndexJobPhaseSchema
+>;
+export type LorebookIndexJobStatus = v.InferOutput<
+  typeof LorebookIndexJobStatusSchema
+>;
+export type LorebookIndexStatusResponse = v.InferOutput<
+  typeof LorebookIndexStatusResponseSchema
 >;
 export type LorebookEntryDto = v.InferOutput<typeof LorebookEntryDtoSchema>;
 export type LorebookDto = v.InferOutput<typeof LorebookDtoSchema>;

@@ -21,6 +21,7 @@ import { queryKeys } from "../../../lib/queryKeys.ts";
 import type { LorebooksListResponse } from "../hooks/useBootstrapData.ts";
 import { useAppToast } from "../shared/AppToastProvider.tsx";
 import { triggerBlobDownload } from "../shared/Primitives.tsx";
+import type { SearchScope } from "../shared/ScopedSearchInput.tsx";
 
 export const MAX_LOREBOOK_IMPORT_BYTES = 5 * 1024 * 1024;
 export const LOREBOOK_PAGE_SIZE = 30;
@@ -28,6 +29,30 @@ export const LOREBOOK_COMPACT_THRESHOLD = 10;
 
 export type LorebookScopeFilter = "all" | "global" | "character";
 export type LoreEntryStatusFilter = "all" | "constant" | "keyword" | "sticky";
+export type LoreEnabledFilter = "all" | "enabled" | "disabled";
+
+export const LORE_ENABLED_FILTER_OPTIONS: ReadonlyArray<{
+  readonly value: LoreEnabledFilter;
+  readonly label: string;
+}> = [
+  { value: "all", label: "全部" },
+  { value: "enabled", label: "已启用" },
+  { value: "disabled", label: "未启用" },
+];
+
+export function matchesEnabledFilter(
+  enabled: boolean,
+  filter: LoreEnabledFilter,
+): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "enabled":
+      return enabled;
+    case "disabled":
+      return !enabled;
+  }
+}
 
 export const LORE_SOURCE_LABELS: Readonly<
   Record<LorebookDto["sourceKind"], string>
@@ -96,16 +121,22 @@ export function getLoreEntryDisplayTitle(entry: LorebookEntryDto): string {
   return "未命名词条";
 }
 
-export function entryMatchesQuery(
+function entryMatchesTitle(
   entry: LorebookEntryDto,
   normalizedQuery: string,
 ): boolean {
-  if (!normalizedQuery) {
-    return true;
+  const trimmedName = entry.name.trim();
+  if (trimmedName.length > 0) {
+    return trimmedName.toLowerCase().includes(normalizedQuery);
   }
-  if (entry.name.toLowerCase().includes(normalizedQuery)) {
-    return true;
-  }
+  const firstKey = entry.keys.find((k) => k.trim().length > 0)?.trim();
+  return firstKey ? firstKey.toLowerCase().includes(normalizedQuery) : false;
+}
+
+function entryMatchesContent(
+  entry: LorebookEntryDto,
+  normalizedQuery: string,
+): boolean {
   if (entry.content.toLowerCase().includes(normalizedQuery)) {
     return true;
   }
@@ -115,6 +146,27 @@ export function entryMatchesQuery(
   return entry.secondaryKeys.some((k) =>
     k.toLowerCase().includes(normalizedQuery),
   );
+}
+
+export function entryMatchesQuery(
+  entry: LorebookEntryDto,
+  normalizedQuery: string,
+  scope: SearchScope = "all",
+): boolean {
+  if (!normalizedQuery) {
+    return true;
+  }
+  switch (scope) {
+    case "title":
+      return entryMatchesTitle(entry, normalizedQuery);
+    case "content":
+      return entryMatchesContent(entry, normalizedQuery);
+    case "all":
+      return (
+        entryMatchesTitle(entry, normalizedQuery) ||
+        entryMatchesContent(entry, normalizedQuery)
+      );
+  }
 }
 
 export function entryMatchesStatus(
@@ -143,20 +195,29 @@ export function searchLorebookMatches(
   lorebook: LorebookDto,
   boundCharacterName: string | null,
   normalizedQuery: string,
+  scope: SearchScope = "all",
 ): LorebookSearchMatch {
   if (!normalizedQuery) {
     return { lorebook, bookMatched: true, matchedEntryCount: 0 };
   }
-  const bookMatched =
+  const titleMatched =
     lorebook.name.toLowerCase().includes(normalizedQuery) ||
-    lorebook.description.toLowerCase().includes(normalizedQuery) ||
     Boolean(
       boundCharacterName &&
         boundCharacterName.toLowerCase().includes(normalizedQuery),
     );
+  const contentMatched = lorebook.description
+    .toLowerCase()
+    .includes(normalizedQuery);
+  const bookMatched =
+    scope === "title"
+      ? titleMatched
+      : scope === "content"
+        ? contentMatched
+        : titleMatched || contentMatched;
   let matchedEntryCount = 0;
   for (const entry of lorebook.entries) {
-    if (entryMatchesQuery(entry, normalizedQuery)) {
+    if (entryMatchesQuery(entry, normalizedQuery, scope)) {
       matchedEntryCount += 1;
     }
   }
@@ -205,9 +266,21 @@ function classifyLorebookError(
   };
 }
 
-export function useLorebooks() {
+export interface UseLorebooksOptions {
+  readonly onIndexActivity?: (
+    lorebookId?: string,
+    kind?: "import" | "manual-enrich" | "background",
+  ) => void;
+  readonly onLorebookDeleted?: (lorebookId: string) => void;
+}
+
+export function useLorebooks(options?: UseLorebooksOptions) {
   const queryClient = useQueryClient();
   const toast = useAppToast();
+  const onIndexActivityRef = useRef(options?.onIndexActivity);
+  onIndexActivityRef.current = options?.onIndexActivity;
+  const onLorebookDeletedRef = useRef(options?.onLorebookDeleted);
+  onLorebookDeletedRef.current = options?.onLorebookDeleted;
   const [isImporting, setIsImporting] = useState(false);
   const reindexingIdsRef = useRef<Set<string>>(new Set());
   const [reindexingBookIds, setReindexingBookIds] = useState<ReadonlySet<string>>(
@@ -272,6 +345,13 @@ export function useLorebooks() {
         });
         const updated = await readApiJson<LorebookDto>(res);
         patchBookInCache(id, () => updated);
+        if (
+          input.name !== undefined ||
+          input.characterId !== undefined ||
+          input.enabled === true
+        ) {
+          onIndexActivityRef.current?.(id, "background");
+        }
         await invalidateLorebooks();
         toast.success(`已保存世界书「${updated.name}」`);
         return { ok: true, lorebook: updated };
@@ -303,6 +383,9 @@ export function useLorebooks() {
         });
         const updated = await readApiJson<LorebookDto>(res);
         patchBookInCache(book.id, () => updated);
+        if (nextEnabled) {
+          onIndexActivityRef.current?.(book.id, "background");
+        }
         await queryClient.invalidateQueries({
           queryKey: queryKeys.promptInspectorRoot(),
         });
@@ -331,6 +414,7 @@ export function useLorebooks() {
           param: { id },
         });
         await assertApiOk(res);
+        onLorebookDeletedRef.current?.(id);
         await invalidateLorebooks();
         toast.success(name ? `已删除世界书「${name}」` : "已删除世界书");
         return true;
@@ -350,6 +434,7 @@ export function useLorebooks() {
       }
       reindexingIdsRef.current.add(id);
       setReindexingBookIds(new Set(reindexingIdsRef.current));
+      onIndexActivityRef.current?.(id, "manual-enrich");
       try {
         const res = await apiClient.api.lorebooks[":id"]["enrich-index"].$post(
           { param: { id } },
@@ -397,6 +482,7 @@ export function useLorebooks() {
         if (reindexingIdsRef.current.delete(id)) {
           setReindexingBookIds(new Set(reindexingIdsRef.current));
         }
+        onIndexActivityRef.current?.(id, "manual-enrich");
       }
     },
     [toast],
@@ -417,6 +503,7 @@ export function useLorebooks() {
         const imported = await uploadLorebookJsonFile(file, {
           characterId: characterId ?? null,
         });
+        onIndexActivityRef.current?.(imported.id, "import");
         await invalidateLorebooks();
         toast.success(
           `已导入世界书「${imported.name}」（${String(imported.entries.length)} 条词条）`,
@@ -463,6 +550,9 @@ export function useLorebooks() {
           json: input,
         });
         const created = await readApiJson<LorebookEntryDto>(res);
+        if (created.enabled) {
+          onIndexActivityRef.current?.(lorebookId, "background");
+        }
         await invalidateLorebooks();
         toast.success("已新增词条");
         return { ok: true, entry: created };
@@ -494,6 +584,7 @@ export function useLorebooks() {
           ...book,
           entries: book.entries.map((e) => (e.id === entryId ? updated : e)),
         }));
+        onIndexActivityRef.current?.(lorebookId, "background");
         await invalidateLorebooks();
         toast.success("已保存词条改动");
         return { ok: true, entry: updated };
@@ -534,6 +625,9 @@ export function useLorebooks() {
             item.id === entry.id ? updated : item,
           ),
         }));
+        if (nextEnabled) {
+          onIndexActivityRef.current?.(lorebookId, "background");
+        }
         await queryClient.invalidateQueries({
           queryKey: queryKeys.promptInspectorRoot(),
         });

@@ -6,6 +6,7 @@ import {
   type ReactNode,
   Suspense,
   lazy,
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -100,6 +101,10 @@ export interface MemoryStageProps {
   readonly memoriesErrorMessage?: string;
   readonly pendingExtractionCount: number;
   readonly serverOffsetMs: number;
+  readonly initialPhaseFilter?: MemoryPhaseFilter;
+  readonly onPhaseFilterChange?: (next: MemoryPhaseFilter) => void;
+  readonly initialShowSuperseded?: boolean;
+  readonly onShowSupersededChange?: (next: boolean) => void;
   readonly initialLedgerQuery: string;
   readonly onLedgerQueryChange: (q: string) => void;
   readonly initialLedgerScrollTop: number;
@@ -121,6 +126,10 @@ export function MemoryStage({
   memoriesErrorMessage,
   pendingExtractionCount,
   serverOffsetMs,
+  initialPhaseFilter = "all",
+  onPhaseFilterChange,
+  initialShowSuperseded = false,
+  onShowSupersededChange,
   initialLedgerQuery,
   onLedgerQueryChange,
   initialLedgerScrollTop,
@@ -131,9 +140,14 @@ export function MemoryStage({
   onJumpToSourceNode,
   onBackToChat,
 }: MemoryStageProps) {
-  const [phaseFilter, setPhaseFilter] = useState<MemoryPhaseFilter>("all");
+  const [phaseFilter, setPhaseFilter] =
+    useState<MemoryPhaseFilter>(initialPhaseFilter);
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
   const [cosmosRetryKey, setCosmosRetryKey] = useState(0);
+
+  useEffect(() => {
+    onPhaseFilterChange?.(phaseFilter);
+  }, [onPhaseFilterChange, phaseFilter]);
 
   const stage = useMemoryStage({
     sessionId,
@@ -369,6 +383,8 @@ export function MemoryStage({
           serverOffsetMs={serverOffsetMs}
           phaseFilter={phaseFilter}
           onPhaseFilterChange={setPhaseFilter}
+          initialShowSuperseded={initialShowSuperseded}
+          onShowSupersededChange={onShowSupersededChange}
           initialQuery={initialLedgerQuery}
           onQueryChange={onLedgerQueryChange}
           initialScrollTop={initialLedgerScrollTop}

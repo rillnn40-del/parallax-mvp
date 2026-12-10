@@ -4,7 +4,6 @@ import {
   BookOpen,
   ChevronRight,
   Plus,
-  Search,
   Upload,
   X,
 } from "lucide-react";
@@ -23,10 +22,18 @@ import {
   StageHeader,
 } from "../shared/Primitives.tsx";
 import {
+  ScopedSearchInput,
+  type SearchScope,
+  formatScopedEmptySearchText,
+  matchesCharacterQuery,
+} from "../shared/ScopedSearchInput.tsx";
+import {
   type CharacterLayoutMode,
   workspaceStorage,
 } from "../shared/storage.ts";
 import { useImeDebouncedSearch } from "../shared/useImeGuard.ts";
+import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
+import type { CharacterStatusFilter } from "../shared/viewMemory.ts";
 import type { CharacterMutationResult } from "./useCharacters.ts";
 
 export interface CharacterGalleryViewProps {
@@ -38,6 +45,10 @@ export interface CharacterGalleryViewProps {
   readonly isImporting: boolean;
   readonly initialQuery: string;
   readonly onQueryChange: (query: string) => void;
+  readonly initialSearchScope?: SearchScope;
+  readonly onSearchScopeChange?: (scope: SearchScope) => void;
+  readonly initialStatusFilter?: CharacterStatusFilter;
+  readonly onStatusFilterChange?: (filter: CharacterStatusFilter) => void;
   readonly initialScrollTop: number;
   readonly onScrollTopChange: (scrollTop: number) => void;
   readonly onRetry: () => void;
@@ -58,6 +69,12 @@ const LAYOUT_OPTIONS = [
     testId: "char-layout-row",
   },
 ] as const;
+
+const CHAR_SEARCH_PLACEHOLDERS: Readonly<Record<SearchScope, string>> = {
+  all: "搜索角色名称、设定内容、标签或作者…",
+  title: "仅搜索角色名称…",
+  content: "仅搜索简述、设定、开场白、标签或作者…",
+};
 
 function CharacterPortrait({
   character,
@@ -119,6 +136,10 @@ export function CharacterGalleryView({
   isImporting,
   initialQuery,
   onQueryChange,
+  initialSearchScope = "all",
+  onSearchScopeChange,
+  initialStatusFilter = "all",
+  onStatusFilterChange,
   initialScrollTop,
   onScrollTopChange,
   onRetry,
@@ -132,16 +153,15 @@ export function CharacterGalleryView({
   const [showBlurb, setShowBlurb] = useState<boolean>(() =>
     workspaceStorage.readCharShowBlurb(),
   );
-  const [statusFilter, setStatusFilter] = useState<
-    "all" | "started" | "unstarted"
-  >("all");
+  const [searchScope, setSearchScope] =
+    useState<SearchScope>(initialSearchScope);
+  const [statusFilter, setStatusFilter] =
+    useState<CharacterStatusFilter>(initialStatusFilter);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const restoredScrollRef = useRef(false);
 
   const search = useImeDebouncedSearch(initialQuery, 140);
 
@@ -150,15 +170,19 @@ export function CharacterGalleryView({
   }, [onQueryChange, search.debouncedValue]);
 
   useEffect(() => {
-    if (restoredScrollRef.current) {
-      return;
-    }
-    const el = scrollRef.current;
-    if (el && initialScrollTop > 0) {
-      el.scrollTop = initialScrollTop;
-    }
-    restoredScrollRef.current = true;
-  }, [initialScrollTop]);
+    onSearchScopeChange?.(searchScope);
+  }, [onSearchScopeChange, searchScope]);
+
+  useEffect(() => {
+    onStatusFilterChange?.(statusFilter);
+  }, [onStatusFilterChange, statusFilter]);
+
+  const { scrollRef, handleScroll } = useRestoreScroll({
+    scrollKey: "characters",
+    initialScrollTop,
+    isReady: !isInitialLoading || characters.length > 0,
+    onScrollTopChange,
+  });
 
   const sessionCountByChar = useMemo(() => {
     const counts = new Map<string, number>();
@@ -168,7 +192,8 @@ export function CharacterGalleryView({
     return counts;
   }, [sessions]);
 
-  const normalizedQuery = search.debouncedValue.trim().toLowerCase();
+  const trimmedQuery = search.debouncedValue.trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
 
   const filtered = useMemo(() => {
     const sorted = [...characters].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
@@ -182,19 +207,10 @@ export function CharacterGalleryView({
     if (!normalizedQuery) {
       return byStatus;
     }
-    return byStatus.filter((ch) => {
-      if (ch.name.toLowerCase().includes(normalizedQuery)) {
-        return true;
-      }
-      if (ch.description.toLowerCase().includes(normalizedQuery)) {
-        return true;
-      }
-      if (ch.creator.toLowerCase().includes(normalizedQuery)) {
-        return true;
-      }
-      return ch.tags.some((t) => t.toLowerCase().includes(normalizedQuery));
-    });
-  }, [characters, normalizedQuery, sessionCountByChar, statusFilter]);
+    return byStatus.filter((ch) =>
+      matchesCharacterQuery(ch, normalizedQuery, searchScope),
+    );
+  }, [characters, normalizedQuery, searchScope, sessionCountByChar, statusFilter]);
 
   const handleLayoutChange = (next: CharacterLayoutMode) => {
     setLayout(next);
@@ -339,51 +355,26 @@ export function CharacterGalleryView({
 
       <div
         ref={scrollRef}
-        onScroll={(e) => onScrollTopChange(e.currentTarget.scrollTop)}
+        data-testid="char-gallery-scroll"
+        onScroll={handleScroll}
         className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-8"
       >
         <div className="oa-optical-col oa-col-wide">
           {/* Search & persisted layout controls */}
           <div className="mb-6 flex flex-wrap items-center gap-3">
-            <label className="flex min-w-[220px] flex-1 items-center gap-2 rounded-[var(--oa-r-card)] border border-[var(--oa-line-soft)] bg-[var(--oa-field)] px-3.5 py-2 transition-[border-color,background-color] duration-[140ms] focus-within:border-[var(--oa-line-hover)] focus-within:bg-[var(--oa-field-focus)]">
-              <Search
-                className="size-4 shrink-0 text-[var(--oa-ink-3)]"
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                data-testid="char-gallery-search"
-                value={search.inputValue}
-                aria-label="搜索角色卡"
-                placeholder="搜索角色名称、简述、标签或作者…"
-                onChange={(e) => search.setInputValue(e.target.value)}
-                {...search.ime.compositionProps}
-                onKeyDown={(e) => {
-                  if (search.ime.isConfirmBlocked(e)) {
-                    if (e.key === "Escape" || e.key === "Enter") {
-                      e.stopPropagation();
-                    }
-                    return;
-                  }
-                  if (e.key === "Escape" && search.inputValue.length > 0) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    search.setImmediate("");
-                  }
-                }}
-                className="min-w-0 flex-1 bg-transparent text-oa-body text-[var(--oa-ink-1)] placeholder:text-[var(--oa-ink-3)] focus:outline-none focus-visible:outline-none"
-              />
-              {search.inputValue.length > 0 ? (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => search.setImmediate("")}
-                  className="inline-flex size-5 items-center justify-center rounded-full text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
-                >
-                  <X className="size-3.5" aria-hidden="true" />
-                </button>
-              ) : null}
-            </label>
+            <ScopedSearchInput
+              value={search.inputValue}
+              onValueChange={search.setInputValue}
+              onClear={() => search.setImmediate("")}
+              scope={searchScope}
+              onScopeChange={setSearchScope}
+              ime={search.ime}
+              ariaLabel="搜索角色卡"
+              scopeAriaLabel="角色卡搜索范围"
+              placeholder={CHAR_SEARCH_PLACEHOLDERS[searchScope]}
+              inputTestId="char-gallery-search"
+              scopeTestIdPrefix="char-search-scope"
+            />
             <div
               role="group"
               aria-label="按开聊状态筛选角色"
@@ -520,15 +511,27 @@ export function CharacterGalleryView({
           ) : filtered.length === 0 ? (
             <div className="py-16 text-center">
               <p className="text-oa-ctl text-[var(--oa-ink-2)]">
-                没有匹配「{search.debouncedValue.trim()}」的角色卡
+                {formatScopedEmptySearchText("角色卡", trimmedQuery, searchScope)}
               </p>
-              <div className="mt-4">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {trimmedQuery.length > 0 && searchScope !== "all" ? (
+                  <OaButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setSearchScope("all")}
+                  >
+                    改搜全部
+                  </OaButton>
+                ) : null}
                 <OaButton
                   variant="secondary"
                   size="sm"
-                  onClick={() => search.setImmediate("")}
+                  onClick={() => {
+                    setStatusFilter("all");
+                    search.setImmediate("");
+                  }}
                 >
-                  清空搜索
+                  {statusFilter !== "all" ? "清空筛选" : "清空搜索"}
                 </OaButton>
               </div>
             </div>

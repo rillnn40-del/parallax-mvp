@@ -48,6 +48,7 @@ export interface WorkspaceSidebarProps {
   readonly personaCount: number;
   readonly memoryCount: number | null;
   readonly lorebookCount: number | null;
+  readonly lorebookIndexingSummary?: string | null;
   readonly presetCount: number | null;
   readonly hasConnectedProvider: boolean;
   readonly pinnedSessionIds: readonly string[];
@@ -301,6 +302,7 @@ export function WorkspaceSidebar({
   personaCount,
   memoryCount,
   lorebookCount,
+  lorebookIndexingSummary = null,
   presetCount,
   hasConnectedProvider,
   pinnedSessionIds,
@@ -447,7 +449,13 @@ export function WorkspaceSidebar({
       <div className="mx-0.5 mb-3.5 shrink-0">
         <SegmentedControl
           value={railTab}
-          options={RAIL_TAB_OPTIONS}
+          options={RAIL_TAB_OPTIONS.map((opt) =>
+            opt.value === "studio" &&
+            railTab === "chats" &&
+            lorebookIndexingSummary
+              ? { ...opt, pulseDot: true, title: lorebookIndexingSummary }
+              : opt,
+          )}
           onChange={onRailTabChange}
           ariaLabel="侧栏视图切换"
           fullWidth
@@ -750,6 +758,8 @@ export function WorkspaceSidebar({
                 meta={
                   lorebookCount !== null ? String(lorebookCount) : undefined
                 }
+                statusDot={lorebookIndexingSummary ? "indexing" : "none"}
+                tooltip={lorebookIndexingSummary ?? undefined}
                 active={activeStudioKey === "lorebooks"}
                 testId="studio-nav-lorebooks"
                 onClick={() => onNavigateStudio("lorebooks")}
@@ -808,7 +818,8 @@ interface StudioNavButtonProps {
   readonly icon: typeof Orbit;
   readonly label: string;
   readonly meta?: string;
-  readonly statusDot?: "ok" | "none";
+  readonly statusDot?: "ok" | "indexing" | "none";
+  readonly tooltip?: string;
   readonly active: boolean;
   readonly disabled?: boolean;
   readonly disabledReason?: string;
@@ -821,6 +832,7 @@ function StudioNavButton({
   label,
   meta,
   statusDot,
+  tooltip,
   active,
   disabled = false,
   disabledReason,
@@ -829,6 +841,7 @@ function StudioNavButton({
 }: StudioNavButtonProps) {
   return (
     <ActionTooltip
+      tooltip={tooltip}
       disabled={disabled}
       disabledReason={disabledReason}
       side="right"
@@ -854,6 +867,12 @@ function StudioNavButton({
         <span
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full bg-[var(--oa-ok)]"
+        />
+      ) : statusDot === "indexing" ? (
+        <span
+          data-testid={`${testId}-indexing`}
+          aria-label={tooltip ?? "后台索引更新中"}
+          className="oa-pulse-dot size-[5px] shrink-0 rounded-full bg-[var(--oa-cyan)]"
         />
       ) : null}
       {meta !== undefined ? (

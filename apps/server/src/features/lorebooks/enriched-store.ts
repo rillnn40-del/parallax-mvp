@@ -392,6 +392,8 @@ export async function enrichLorebookIndexInDb(args: {
   readonly resolveCurrentEmbeddingProvider?: () => ResolvedSlotProvider | null;
   readonly force?: boolean;
   readonly signal?: AbortSignal;
+  readonly onProgress?: (done: number, total: number, title: string) => void;
+  readonly onEmbeddingProgress?: (done: number, total: number) => void;
   readonly fetchImpl?: FetchImpl;
   readonly lookupFn?: LookupFn;
 }): Promise<EnrichLorebookInDbResponse> {
@@ -424,6 +426,8 @@ export async function enrichLorebookIndexInDb(args: {
       charName,
       force: args.force === true,
       signal: args.signal,
+      onProgress: args.onProgress,
+      onEmbeddingProgress: args.onEmbeddingProgress,
     },
   );
   if (!args.signal?.aborted) {

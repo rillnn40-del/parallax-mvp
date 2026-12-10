@@ -1,6 +1,8 @@
 import {
   CreateLorebookEntryInputSchema,
   CreateLorebookInputSchema,
+  type LorebookIndexJobStatus,
+  type LorebookIndexJobTrigger,
   type LorebookReindexResponse,
   UpdateLorebookEntryInputSchema,
   UpdateLorebookInputSchema,
@@ -63,7 +65,12 @@ export interface LorebookRouteDeps {
     },
     signal?: AbortSignal,
   ) => Promise<LorebookEnrichIndexResponse>;
-  readonly onLorebookChanged?: (lorebookId: string) => void;
+  readonly onLorebookChanged?: (
+    lorebookId: string,
+    trigger?: LorebookIndexJobTrigger,
+  ) => void;
+  readonly onLorebookDeleted?: (lorebookId: string) => void;
+  readonly getIndexStatus?: () => readonly LorebookIndexJobStatus[];
 }
 
 const LOREBOOK_TOO_LARGE_MSG =
@@ -173,7 +180,7 @@ export function createLorebookRoutes(deps: LorebookRouteDeps) {
           nameOverride,
           characterId: characterId ?? null,
         });
-        deps.onLorebookChanged?.(imported.id);
+        deps.onLorebookChanged?.(imported.id, "import");
         return c.json(imported, 201);
       }
 
@@ -193,7 +200,7 @@ export function createLorebookRoutes(deps: LorebookRouteDeps) {
           nameOverride: queryName,
           characterId: queryCharacterId ?? null,
         });
-        deps.onLorebookChanged?.(imported.id);
+        deps.onLorebookChanged?.(imported.id, "import");
         return c.json(imported, 201);
       }
 
@@ -201,6 +208,15 @@ export function createLorebookRoutes(deps: LorebookRouteDeps) {
         415,
         "UNSUPPORTED_MEDIA_TYPE",
         "Lorebook import expects multipart/form-data or application/json.",
+      );
+    })
+    .get("/index-status", (c) => {
+      return c.json(
+        {
+          jobs: [...(deps.getIndexStatus?.() ?? [])],
+          serverNowMs: Date.now(),
+        },
+        200,
       );
     })
     .get("/:id", (c) => {
@@ -281,7 +297,9 @@ export function createLorebookRoutes(deps: LorebookRouteDeps) {
       return c.json(updated, 200);
     })
     .delete("/:id", (c) => {
-      deleteLorebook(deps.db, c.req.param("id"));
+      const id = c.req.param("id");
+      deleteLorebook(deps.db, id);
+      deps.onLorebookDeleted?.(id);
       return c.body(null, 204);
     })
     .post("/:id/entries", jsonValidator(CreateLorebookEntryInputSchema), (c) => {

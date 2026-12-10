@@ -32,6 +32,7 @@ import {
 } from "../shared/Primitives.tsx";
 import { parseCommaList } from "../shared/numberDraft.ts";
 import { useDirtySaveGuard } from "../shared/useDirtySaveGuard.ts";
+import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 import type { DirtyGuardHandler } from "../shell/WorkspaceShell.tsx";
 import type { CharacterMutationResult } from "./useCharacters.ts";
 
@@ -43,6 +44,10 @@ export interface CharacterEditViewProps {
   readonly isMissing: boolean;
   readonly boundLorebooks: readonly LorebookDto[];
   readonly sessionCount: number;
+  readonly initialTab?: CharacterEditTab;
+  readonly onTabChange?: (tab: CharacterEditTab) => void;
+  readonly initialScrollTop?: number;
+  readonly onScrollTopChange?: (scrollTop: number) => void;
   readonly onBack: () => void;
   readonly onCreate: (
     input: CreateCharacterInput,
@@ -90,6 +95,8 @@ interface CharacterEditFormBodyProps {
   readonly activeTab: CharacterEditTab;
   readonly boundLorebooks: readonly LorebookDto[];
   readonly latestVersion: number;
+  readonly initialScrollTop: number;
+  readonly onScrollTopChange?: (scrollTop: number) => void;
   readonly onTabChange: (tab: CharacterEditTab) => void;
   readonly onCreate: CharacterEditViewProps["onCreate"];
   readonly onUpdate: CharacterEditViewProps["onUpdate"];
@@ -109,6 +116,8 @@ function CharacterEditFormBody({
   activeTab,
   boundLorebooks,
   latestVersion,
+  initialScrollTop,
+  onScrollTopChange,
   onTabChange,
   onCreate,
   onUpdate,
@@ -415,9 +424,23 @@ function CharacterEditFormBody({
     initialCharacter?.hasAvatar && initialCharacter.avatarUrl && !imgFailed,
   );
 
+  const { scrollRef, handleScroll } = useRestoreScroll({
+    scrollKey: isCreate
+      ? "character-edit:new"
+      : `character-edit:${initialCharacter?.id ?? "none"}`,
+    initialScrollTop: isCreate ? 0 : initialScrollTop,
+    isReady: isCreate || initialCharacter !== null,
+    onScrollTopChange: isCreate ? undefined : onScrollTopChange,
+  });
+
   return (
     <>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-28 sm:px-8">
+      <div
+        ref={scrollRef}
+        data-testid="character-edit-scroll"
+        onScroll={handleScroll}
+        className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-28 sm:px-8"
+      >
         <div className="oa-optical-col oa-col space-y-6">
           {activeTab === "basic" ? (
             <>
@@ -872,6 +895,10 @@ export function CharacterEditView({
   isMissing,
   boundLorebooks,
   sessionCount,
+  initialTab = "basic",
+  onTabChange,
+  initialScrollTop = 0,
+  onScrollTopChange,
   onBack,
   onCreate,
   onUpdate,
@@ -884,7 +911,13 @@ export function CharacterEditView({
   onReloadLatest,
   onRegisterDirtyGuard,
 }: CharacterEditViewProps) {
-  const [activeTab, setActiveTab] = useState<CharacterEditTab>("basic");
+  const [activeTab, setActiveTab] = useState<CharacterEditTab>(initialTab);
+
+  useEffect(() => {
+    if (!isCreate) {
+      onTabChange?.(activeTab);
+    }
+  }, [activeTab, isCreate, onTabChange]);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [startingChat, setStartingChat] = useState(false);
@@ -1053,6 +1086,8 @@ export function CharacterEditView({
         activeTab={activeTab}
         boundLorebooks={boundLorebooks}
         latestVersion={character?.version ?? 1}
+        initialScrollTop={initialScrollTop}
+        onScrollTopChange={onScrollTopChange}
         onTabChange={setActiveTab}
         onCreate={onCreate}
         onUpdate={onUpdate}

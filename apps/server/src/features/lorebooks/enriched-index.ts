@@ -213,6 +213,7 @@ export async function buildEnrichedLorebookIndex(
     readonly force?: boolean;
     readonly signal?: AbortSignal;
     readonly onProgress?: (done: number, total: number, title: string) => void;
+    readonly onEmbeddingProgress?: (done: number, total: number) => void;
   },
 ): Promise<BuildEnrichedLorebookResult> {
   const nextEntries: Record<string, EnrichedLoreEntryRecord> = {
@@ -234,6 +235,12 @@ export async function buildEnrichedLorebookIndex(
   let enriched = 0;
   let reused = 0;
   let failed = 0;
+
+  if (targets.length > 0 && !options.signal?.aborted) {
+    const first = targets[0]!;
+    const firstTitle = first.name.trim() || first.keys[0]?.trim() || first.id;
+    options.onProgress?.(0, targets.length, firstTitle);
+  }
 
   for (let i = 0; i < targets.length; i += 1) {
     if (options.signal?.aborted) {
@@ -391,6 +398,10 @@ export async function buildEnrichedLorebookIndex(
       needEmbed.push(rec);
     }
 
+    if (needEmbed.length > 0) {
+      options.onEmbeddingProgress?.(0, needEmbed.length);
+    }
+
     let batchSize = EMBEDDING_BATCH_SIZE;
     for (let i = 0; i < needEmbed.length; ) {
       if (options.signal?.aborted) {
@@ -431,6 +442,7 @@ export async function buildEnrichedLorebookIndex(
         };
         embedded += 1;
       }
+      options.onEmbeddingProgress?.(i, needEmbed.length);
     }
   }
 

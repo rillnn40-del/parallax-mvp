@@ -3,12 +3,23 @@ import {
   type UserPersonaDto,
   expandNameMacros,
 } from "@parallax/shared";
-import { ArrowLeft, ArrowRight, Check, Cpu, Search, Users, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Cpu, Users } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
 import { CassiniArcs } from "../shared/Motifs.tsx";
 import { OaButton, OaInput, OaSelect, StageHeader } from "../shared/Primitives.tsx";
-import { useImeGuard } from "../shared/useImeGuard.ts";
+import {
+  ScopedSearchInput,
+  type SearchScope,
+  matchesCharacterQuery,
+} from "../shared/ScopedSearchInput.tsx";
+import { useImeDebouncedSearch } from "../shared/useImeGuard.ts";
+
+const PICKER_SEARCH_PLACEHOLDERS: Readonly<Record<SearchScope, string>> = {
+  all: "搜索角色名或内容…",
+  title: "仅搜角色名…",
+  content: "仅搜设定内容…",
+};
 
 export interface EmptyChatStageProps {
   readonly mode: "cold-start" | "new-chat";
@@ -48,23 +59,20 @@ export function EmptyChatStage({
   );
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>("");
   const [customTitle, setCustomTitle] = useState<string>("");
-  const [charQuery, setCharQuery] = useState<string>("");
-  const [deferredCharQuery, setDeferredCharQuery] = useState<string>("");
-  const charSearchIme = useImeGuard();
+  const [charSearchScope, setCharSearchScope] = useState<SearchScope>("all");
+  const charSearch = useImeDebouncedSearch("", 0);
   const [greetingIndex, setGreetingIndex] = useState(0);
   const [creating, setCreating] = useState(false);
 
   const visibleCharacters = useMemo(() => {
-    const q = deferredCharQuery.trim().toLowerCase();
+    const q = charSearch.debouncedValue.trim().toLowerCase();
     if (characters.length <= 6 || q.length === 0) {
       return characters;
     }
-    return characters.filter(
-      (ch) =>
-        ch.name.toLowerCase().includes(q) ||
-        ch.description.toLowerCase().includes(q),
+    return characters.filter((ch) =>
+      matchesCharacterQuery(ch, q, charSearchScope),
     );
-  }, [characters, deferredCharQuery]);
+  }, [charSearch.debouncedValue, charSearchScope, characters]);
 
   const effectiveChar = useMemo(() => {
     const matched = characters.find((c) => c.id === selectedCharId);
@@ -276,63 +284,22 @@ export function EmptyChatStage({
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-oa-meta text-[var(--oa-ink-3)]">选择角色</h2>
               {characters.length > 6 ? (
-                <label className="relative flex w-full items-center sm:w-56">
-                  <Search
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-2.5 size-3.5 text-[var(--oa-ink-3)]"
-                  />
-                  <input
-                    type="text"
-                    data-testid="new-chat-char-search"
-                    aria-label="搜索角色"
-                    value={charQuery}
-                    placeholder="搜索角色名或简述…"
-                    onCompositionStart={
-                      charSearchIme.compositionProps.onCompositionStart
-                    }
-                    onCompositionEnd={(e) => {
-                      charSearchIme.compositionProps.onCompositionEnd(e);
-                      setDeferredCharQuery(e.currentTarget.value);
-                    }}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setCharQuery(next);
-                      const native = e.nativeEvent as {
-                        readonly isComposing?: boolean;
-                      };
-                      if (!native.isComposing) {
-                        setDeferredCharQuery(next);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (charSearchIme.isConfirmBlocked(e)) {
-                        if (e.key === "Escape" || e.key === "Enter") {
-                          e.stopPropagation();
-                        }
-                        return;
-                      }
-                      if (e.key === "Escape" && charQuery.length > 0) {
-                        e.preventDefault();
-                        setCharQuery("");
-                        setDeferredCharQuery("");
-                      }
-                    }}
-                    className="w-full rounded-[var(--oa-r-ctl)] border border-[var(--oa-line-soft)] bg-[var(--oa-field)] py-1 pr-6 pl-7 text-oa-meta text-[var(--oa-ink-1)] placeholder:text-[var(--oa-ink-3)] focus:border-[var(--oa-line-hover)] focus:outline-none"
-                  />
-                  {charQuery.length > 0 ? (
-                    <button
-                      type="button"
-                      aria-label="清空角色搜索"
-                      onClick={() => {
-                        setCharQuery("");
-                        setDeferredCharQuery("");
-                      }}
-                      className="absolute right-1.5 inline-flex size-4 items-center justify-center text-[var(--oa-ink-3)] hover:text-[var(--oa-ink-1)]"
-                    >
-                      <X className="size-3" aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </label>
+                <ScopedSearchInput
+                  compact
+                  value={charSearch.inputValue}
+                  onValueChange={charSearch.setInputValue}
+                  onClear={() => charSearch.setImmediate("")}
+                  scope={charSearchScope}
+                  onScopeChange={setCharSearchScope}
+                  ime={charSearch.ime}
+                  ariaLabel="搜索角色"
+                  clearAriaLabel="清空角色搜索"
+                  scopeAriaLabel="角色搜索范围"
+                  placeholder={PICKER_SEARCH_PLACEHOLDERS[charSearchScope]}
+                  inputTestId="new-chat-char-search"
+                  scopeTestIdPrefix="new-chat-char-search-scope"
+                  className="w-full sm:w-80"
+                />
               ) : null}
             </div>
             {visibleCharacters.length === 0 ? (

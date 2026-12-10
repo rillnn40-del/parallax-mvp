@@ -388,7 +388,7 @@ export function createServerRuntime(options: ServerAppOptions = {}) {
     onCharacterBookExtracted: (characterId: string) => {
       const primary = getPrimaryCharacterLorebook(db, characterId);
       if (primary) {
-        lorebookIndexWarmer.enqueue(primary.id);
+        lorebookIndexWarmer.enqueue(primary.id, "import");
       }
     },
     onCharacterRenamedInTx: (conn: SqliteDb, characterId: string) => {
@@ -664,13 +664,13 @@ export function createServerRuntime(options: ServerAppOptions = {}) {
         db,
         indexDeps: loreIndexDeps,
         reindexLorebook: (lorebookId, signal) =>
-          lorebookIndexWarmer.runSerializedReindex(lorebookId, signal),
+          lorebookIndexWarmer.runSerializedReindex(lorebookId, signal, "manual"),
         enrichLorebookIndex: (lorebookId, enrichOpts, requestSignal) =>
           lorebookIndexWarmer.runExclusive(
             lorebookId,
             "lore-enrich",
-            (linkedSignal) =>
-              enrichLorebookIndexInDb({
+            async (linkedSignal, report) => {
+              const result = await enrichLorebookIndexInDb({
                 db,
                 lorebookId,
                 textProvider: resolveArchivistProvider(db),
@@ -684,14 +684,47 @@ export function createServerRuntime(options: ServerAppOptions = {}) {
                     : () => resolveSlotProvider(db, "embedding"),
                 force: enrichOpts.force === true,
                 signal: linkedSignal,
+                onProgress: (done, total, title) => {
+                  report.update({
+                    phase: "enriching",
+                    done,
+                    total,
+                    currentTitle: title,
+                  });
+                },
+                onEmbeddingProgress: (done, total) => {
+                  report.update({
+                    phase: "embedding",
+                    done,
+                    total,
+                    currentTitle: null,
+                  });
+                },
                 fetchImpl: options.outboundFetchImpl,
                 lookupFn: options.lookupFn,
-              }),
+              });
+              if (!linkedSignal?.aborted) {
+                report.complete({
+                  total: result.total,
+                  enriched: result.enriched,
+                  embedded: result.embedded,
+                  reused: result.reused,
+                  failed: result.failed,
+                  hasEmbeddingModel: result.embeddingModel !== null,
+                });
+              }
+              return result;
+            },
             requestSignal,
+            { kind: "enrich", trigger: "manual" },
           ),
-        onLorebookChanged: (lorebookId) => {
-          lorebookIndexWarmer.enqueue(lorebookId);
+        onLorebookChanged: (lorebookId, trigger) => {
+          lorebookIndexWarmer.enqueue(lorebookId, trigger ?? "background");
         },
+        onLorebookDeleted: (lorebookId) => {
+          lorebookIndexWarmer.clearLorebook(lorebookId);
+        },
+        getIndexStatus: () => lorebookIndexWarmer.getIndexStatus(),
       }),
     )
     .route("/api/sessions", createSessionRoutes(sessionDeps))

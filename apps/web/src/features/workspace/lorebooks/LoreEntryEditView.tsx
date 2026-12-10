@@ -37,6 +37,7 @@ import {
   parseIntegerDraft,
   parseNullableNumberPatch,
 } from "../shared/numberDraft.ts";
+import type { SearchScope } from "../shared/ScopedSearchInput.tsx";
 import type { DirtyGuardHandler } from "../shell/WorkspaceShell.tsx";
 import {
   LORE_POSITION_OPTIONS,
@@ -53,6 +54,7 @@ export interface LoreEntryEditViewProps {
   readonly isCreate: boolean;
   readonly isMissing: boolean;
   readonly activeQuery?: string;
+  readonly activeSearchScope?: SearchScope;
   readonly onBack: () => void;
   readonly onNavigateEntry: (entryId: string) => void;
   readonly onCreateEntry: (
@@ -921,6 +923,7 @@ export function LoreEntryEditView({
   isCreate,
   isMissing,
   activeQuery = "",
+  activeSearchScope = "all",
   onBack,
   onNavigateEntry,
   onCreateEntry,
@@ -941,13 +944,13 @@ export function LoreEntryEditView({
       return sorted;
     }
     const filtered = sorted.filter((item) =>
-      entryMatchesQuery(item, normalized),
+      entryMatchesQuery(item, normalized, activeSearchScope),
     );
     if (entry && !filtered.some((item) => item.id === entry.id)) {
       return sorted;
     }
     return filtered;
-  }, [activeQuery, entry, lorebook]);
+  }, [activeQuery, activeSearchScope, entry, lorebook]);
 
   const currentIndex =
     !isCreate && entry

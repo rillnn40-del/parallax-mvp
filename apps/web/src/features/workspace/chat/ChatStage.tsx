@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  type UIEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -49,6 +50,7 @@ import {
   getReasoningEffortPillLabel,
   getToolRetrievalArmPillLabel,
 } from "../shared/copy.ts";
+import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
 import { SafeRpMarkdown } from "./SafeRpMarkdown.tsx";
 import { TurnRow } from "./TurnRow.tsx";
@@ -127,6 +129,8 @@ export interface ChatStageProps {
   readonly onToggleLoreMute?: (entryId: string, title?: string) => void;
   readonly onJumpToSourceNode?: (nodeId: string) => void;
   readonly onEditMemory?: (memoryId: string) => void;
+  readonly initialScrollTop?: number;
+  readonly onScrollTopChange?: (scrollTop: number) => void;
 }
 
 const EMPTY_ANCESTRY: readonly MessageNodeDto[] = [];
@@ -176,6 +180,8 @@ export function ChatStage({
   onToggleLoreMute,
   onJumpToSourceNode,
   onEditMemory,
+  initialScrollTop,
+  onScrollTopChange,
 }: ChatStageProps) {
   const toast = useAppToast();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -320,8 +326,14 @@ export function ChatStage({
     return map;
   }, [memories]);
 
+  const onScrollTopChangeRef = useRef(onScrollTopChange);
+  onScrollTopChangeRef.current = onScrollTopChange;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+
   const setScrollTopProgrammatic = useCallback(
     (el: HTMLDivElement, top: number, smooth: boolean) => {
+      const targetSessionId = sessionIdRef.current;
       programmaticScrollRef.current = true;
       prevScrollTopRef.current = top;
       const reduced =
@@ -334,13 +346,36 @@ export function ChatStage({
       }
       window.requestAnimationFrame(() => {
         programmaticScrollRef.current = false;
-        if (scrollRef.current) {
+        if (scrollRef.current && sessionIdRef.current === targetSessionId) {
           prevScrollTopRef.current = scrollRef.current.scrollTop;
+          onScrollTopChangeRef.current?.(scrollRef.current.scrollTop);
         }
       });
     },
     [],
   );
+
+  const handleRestoredScroll = useCallback((appliedTop: number) => {
+    autoFollowRef.current = false;
+    prevScrollTopRef.current = appliedTop;
+    const el = scrollRef.current;
+    if (!el) {
+      return;
+    }
+    const distance = el.scrollHeight - appliedTop - el.clientHeight;
+    setShowScrollBottom(distance > SHOW_SCROLL_PILL_THRESHOLD_PX);
+  }, []);
+
+  const hasSavedScroll = initialScrollTop !== undefined;
+  const { handleScroll: reportRestorableScroll } = useRestoreScroll({
+    scrollKey: sessionId ? `chat:${sessionId}` : "chat:none",
+    initialScrollTop: initialScrollTop ?? 0,
+    isReady: Boolean(sessionId && sessionDetail && !isInitialLoading),
+    enabled: Boolean(sessionId) && hasSavedScroll && !flashNodeId,
+    containerRef: scrollRef,
+    onScrollTopChange,
+    onRestored: handleRestoredScroll,
+  });
 
   const scrollToBottom = useCallback(
     (smooth: boolean, enableFollow = true) => {
@@ -394,18 +429,20 @@ export function ChatStage({
     }
   }, []);
 
-  // Re-anchor bottom once when switching sessions (do not keep auto-chasing during streaming).
+  // Re-anchor bottom once when switching to an unvisited session (preserve saved offset otherwise).
   const lastSessionRef = useRef<string | null>(sessionId);
   useEffect(() => {
     if (lastSessionRef.current !== sessionId) {
       lastSessionRef.current = sessionId;
       autoFollowRef.current = false;
       setShowScrollBottom(false);
-      window.requestAnimationFrame(() => {
-        scrollToBottom(false, false);
-      });
+      if (initialScrollTop === undefined && !flashNodeId) {
+        window.requestAnimationFrame(() => {
+          scrollToBottom(false, false);
+        });
+      }
     }
-  }, [scrollToBottom, sessionId]);
+  }, [flashNodeId, initialScrollTop, scrollToBottom, sessionId]);
 
   // Option A reading ownership: never force-scroll during generation unless the user
   // explicitly opted back into tail-follow via the pill or scrolling down to <= 8px.
@@ -496,33 +533,40 @@ export function ChatStage({
     [],
   );
 
-  const handleScroll = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) {
-      return;
-    }
-    const currentTop = el.scrollTop;
-    const prevTop = prevScrollTopRef.current;
-    prevScrollTopRef.current = currentTop;
-    if (programmaticScrollRef.current) {
-      return;
-    }
-    const distance = el.scrollHeight - currentTop - el.clientHeight;
-    if (currentTop < prevTop) {
-      const wasFollowing = autoFollowRef.current;
-      autoFollowRef.current = false;
-      if (wasFollowing || distance > SHOW_SCROLL_PILL_THRESHOLD_PX) {
+  const handleScroll = useCallback(
+    (event: UIEvent<HTMLDivElement>) => {
+      const el = scrollRef.current;
+      if (!el) {
+        return;
+      }
+      const currentTop = el.scrollTop;
+      const prevTop = prevScrollTopRef.current;
+      prevScrollTopRef.current = currentTop;
+      if (programmaticScrollRef.current) {
+        return;
+      }
+      reportRestorableScroll(event);
+      const distance = el.scrollHeight - currentTop - el.clientHeight;
+      if (currentTop < prevTop) {
+        const wasFollowing = autoFollowRef.current;
+        autoFollowRef.current = false;
+        if (wasFollowing || distance > SHOW_SCROLL_PILL_THRESHOLD_PX) {
+          setShowScrollBottom(true);
+        }
+        return;
+      }
+      if (currentTop > prevTop && distance <= REATTACH_BOTTOM_THRESHOLD_PX) {
+        autoFollowRef.current = true;
+        setShowScrollBottom(false);
+      } else if (
+        distance > SHOW_SCROLL_PILL_THRESHOLD_PX &&
+        !autoFollowRef.current
+      ) {
         setShowScrollBottom(true);
       }
-      return;
-    }
-    if (currentTop > prevTop && distance <= REATTACH_BOTTOM_THRESHOLD_PX) {
-      autoFollowRef.current = true;
-      setShowScrollBottom(false);
-    } else if (distance > SHOW_SCROLL_PILL_THRESHOLD_PX && !autoFollowRef.current) {
-      setShowScrollBottom(true);
-    }
-  }, []);
+    },
+    [reportRestorableScroll],
+  );
 
   const handleDirectorNoteChange = useCallback((note: string) => {
     directorNoteRef.current = note;

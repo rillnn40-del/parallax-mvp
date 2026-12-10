@@ -1,6 +1,6 @@
 import type { MemoryItemDto } from "@parallax/shared";
 import { ArrowUpRight, Plus, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { formatCalibratedRelativeTime } from "../../../lib/api.ts";
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
 import {
@@ -11,6 +11,7 @@ import {
 } from "../shared/Motifs.tsx";
 import { DelayedSkeleton, OaButton } from "../shared/Primitives.tsx";
 import { useImeDebouncedSearch } from "../shared/useImeGuard.ts";
+import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 import {
   MEMORY_CATEGORY_LABELS,
   type MemoryPhaseFilter,
@@ -28,6 +29,8 @@ export interface MemoryLedgerTabProps {
   readonly serverOffsetMs: number;
   readonly phaseFilter: MemoryPhaseFilter;
   readonly onPhaseFilterChange: (next: MemoryPhaseFilter) => void;
+  readonly initialShowSuperseded?: boolean;
+  readonly onShowSupersededChange?: (next: boolean) => void;
   readonly initialQuery: string;
   readonly onQueryChange: (next: string) => void;
   readonly initialScrollTop: number;
@@ -47,6 +50,8 @@ export function MemoryLedgerTab({
   serverOffsetMs,
   phaseFilter,
   onPhaseFilterChange,
+  initialShowSuperseded = false,
+  onShowSupersededChange,
   initialQuery,
   onQueryChange,
   initialScrollTop,
@@ -56,31 +61,20 @@ export function MemoryLedgerTab({
   onEditMemory,
   onJumpToSourceNode,
 }: MemoryLedgerTabProps) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
   const search = useImeDebouncedSearch(initialQuery, 120);
-  const [showSuperseded, setShowSuperseded] = useState(false);
+  const [showSuperseded, setShowSuperseded] = useState(initialShowSuperseded);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const restoredScrollRef = useRef(false);
+  const { scrollRef, handleScroll } = useRestoreScroll({
+    scrollKey: "memory:ledger",
+    initialScrollTop,
+    isReady: !isInitialLoading || memories.length > 0,
+    onScrollTopChange,
+  });
 
-  // Restore scrollTop once when returning from memory-edit drill-down.
   useEffect(() => {
-    if (restoredScrollRef.current) {
-      return;
-    }
-    restoredScrollRef.current = true;
-    if (initialScrollTop <= 0) {
-      return;
-    }
-    const id = window.requestAnimationFrame(() => {
-      if (scrollRef.current) {
-        scrollRef.current.scrollTop = initialScrollTop;
-      }
-    });
-    return () => {
-      window.cancelAnimationFrame(id);
-    };
-  }, [initialScrollTop]);
+    onShowSupersededChange?.(showSuperseded);
+  }, [onShowSupersededChange, showSuperseded]);
 
   // Persist committed search query outside view without touching active IME composition.
   useEffect(() => {
@@ -153,7 +147,7 @@ export function MemoryLedgerTab({
     <div
       ref={scrollRef}
       data-testid="memory-ledger-tab"
-      onScroll={(e) => onScrollTopChange(e.currentTarget.scrollTop)}
+      onScroll={handleScroll}
       className="oa-stage-enter min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-14 sm:px-8"
     >
       <div className="oa-optical-col oa-col">

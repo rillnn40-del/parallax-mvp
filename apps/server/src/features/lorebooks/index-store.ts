@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import {
+  type LorebookIndexJobKind,
+  type LorebookIndexJobStatus,
+  type LorebookIndexJobTrigger,
   type LorebookReindexResponse,
   LorebookReindexResponseSchema,
 } from "@parallax/shared";
@@ -16,6 +19,12 @@ import {
 } from "../memory/embeddings.ts";
 import { FAUX_EMBED_MODEL } from "../providers/service.ts";
 import { computeLoreEntryContentHash as computeEnrichedLoreEntryContentHash } from "./enriched-index.ts";
+import {
+  type CompleteLorebookIndexJobInput,
+  type UpdateLorebookIndexJobPatch,
+  createLorebookIndexTracker,
+  upgradeLorebookIndexTrigger,
+} from "./index-status.ts";
 
 export const LORE_EMBEDDING_BODY_MAX_CHARS = 800;
 const MAX_EMBEDDING_DIM = 8_192;
@@ -35,6 +44,11 @@ export interface ReindexLorebookOptions {
   readonly signal?: AbortSignal;
   readonly maxRetries?: number;
   readonly retryDelayMs?: number;
+  readonly onProgress?: (progress: {
+    readonly phase: "embedding";
+    readonly done: number;
+    readonly total: number;
+  }) => void;
 }
 
 export interface LorebookEmbeddingRow {
@@ -385,6 +399,14 @@ export async function reindexLorebook(
   let embedded = 0;
   let failed = 0;
 
+  if (toEmbed.length > 0 && !signal?.aborted) {
+    options?.onProgress?.({
+      phase: "embedding",
+      done: skipped,
+      total,
+    });
+  }
+
   for (let offset = 0; offset < toEmbed.length; offset += EMBEDDING_BATCH_SIZE) {
     if (signal?.aborted) {
       break;
@@ -550,6 +572,11 @@ export async function reindexLorebook(
     if (modelChangedMidFlight) {
       break;
     }
+    options?.onProgress?.({
+      phase: "embedding",
+      done: Math.min(total, skipped + embedded + failed),
+      total,
+    });
   }
 
   return v.parse(LorebookReindexResponseSchema, {
@@ -562,18 +589,53 @@ export async function reindexLorebook(
   });
 }
 
+export interface LorebookIndexProgressReporter {
+  readonly update: (patch: UpdateLorebookIndexJobPatch) => void;
+  readonly complete: (summary: CompleteLorebookIndexJobInput) => void;
+}
+
+export interface TrackExclusiveJobOptions {
+  readonly kind: LorebookIndexJobKind;
+  readonly trigger: LorebookIndexJobTrigger;
+}
+
 export interface LorebookIndexWarmer {
-  readonly enqueue: (lorebookId: string) => void;
+  readonly enqueue: (
+    lorebookId: string,
+    trigger?: LorebookIndexJobTrigger,
+  ) => void;
   readonly runExclusive: <T>(
     lorebookId: string,
     taskName: string,
-    fn: (signal: AbortSignal | undefined) => Promise<T>,
+    fn: (
+      signal: AbortSignal | undefined,
+      report: LorebookIndexProgressReporter,
+    ) => Promise<T>,
     callerSignal?: AbortSignal,
+    track?: TrackExclusiveJobOptions,
   ) => Promise<T>;
   readonly runSerializedReindex: (
     lorebookId: string,
     callerSignal?: AbortSignal,
+    trigger?: LorebookIndexJobTrigger,
   ) => Promise<LorebookReindexResponse>;
+  readonly clearLorebook: (lorebookId: string) => void;
+  readonly getIndexStatus: () => LorebookIndexJobStatus[];
+}
+
+const NOOP_PROGRESS_REPORTER: LorebookIndexProgressReporter = {
+  update() {},
+  complete() {},
+};
+
+function readErrorCode(err: unknown): string {
+  if (err instanceof AppError) {
+    return err.code;
+  }
+  if (err instanceof Error && err.name.trim().length > 0) {
+    return err.name;
+  }
+  return "INDEX_FAILED";
 }
 
 function linkAbortSignals(
@@ -596,49 +658,101 @@ export function createLorebookIndexWarmer(
   deps: LorebookIndexDeps,
 ): LorebookIndexWarmer {
   const inFlight = new Map<string, Promise<unknown>>();
-  const pending = new Set<string>();
+  const pendingTriggers = new Map<string, LorebookIndexJobTrigger>();
+  const tracker = createLorebookIndexTracker();
 
-  const enqueue = (lorebookId: string): void => {
+  const readBookName = (lorebookId: string): string =>
+    loadBookMeta(deps.db, lorebookId)?.name ?? "未命名世界书";
+
+  const enqueue = (
+    lorebookId: string,
+    trigger: LorebookIndexJobTrigger = "background",
+  ): void => {
     if (!lorebookId || deps.shutdownSignal?.aborted) {
       return;
     }
     if (inFlight.has(lorebookId)) {
-      pending.add(lorebookId);
+      pendingTriggers.set(
+        lorebookId,
+        upgradeLorebookIndexTrigger(pendingTriggers.get(lorebookId), trigger),
+      );
       return;
     }
+
+    let nextTrigger: LorebookIndexJobTrigger | undefined = trigger;
+    let currentJobId: number | null = tracker.begin({
+      lorebookId,
+      bookName: readBookName(lorebookId),
+      kind: "vector",
+      trigger,
+      phase: "queued",
+    });
 
     let job: Promise<void> | undefined;
     job = (async () => {
       try {
-        let shouldRun = true;
-        while (shouldRun && !deps.shutdownSignal?.aborted) {
-          shouldRun = false;
-          try {
-            await reindexLorebook(deps, lorebookId, {
-              signal: deps.shutdownSignal,
+        while (nextTrigger !== undefined && !deps.shutdownSignal?.aborted) {
+          const runTrigger = nextTrigger;
+          nextTrigger = undefined;
+          const jobId =
+            currentJobId ??
+            tracker.begin({
+              lorebookId,
+              bookName: readBookName(lorebookId),
+              kind: "vector",
+              trigger: runTrigger,
+              phase: "embedding",
             });
+          currentJobId = null;
+          tracker.update(jobId, {
+            bookName: readBookName(lorebookId),
+            phase: "embedding",
+          });
+          try {
+            const result = await reindexLorebook(deps, lorebookId, {
+              signal: deps.shutdownSignal,
+              onProgress: (progress) => {
+                tracker.update(jobId, progress);
+              },
+            });
+            if (deps.shutdownSignal?.aborted) {
+              tracker.discard(jobId);
+            } else {
+              tracker.complete(jobId, {
+                total: result.total,
+                embedded: result.embedded,
+                reused: result.skipped,
+                failed: result.failed,
+                hasEmbeddingModel: result.model !== null,
+              });
+            }
           } catch (err) {
             if (err instanceof AppError && err.code === "LOREBOOK_NOT_FOUND") {
-              pending.delete(lorebookId);
+              pendingTriggers.delete(lorebookId);
+              tracker.clearLorebook(lorebookId);
               break;
             }
-            if (!deps.shutdownSignal?.aborted) {
-              const code =
-                err instanceof AppError
-                  ? err.code
-                  : err instanceof Error
-                    ? err.name
-                    : "unknown";
+            if (deps.shutdownSignal?.aborted) {
+              tracker.discard(jobId);
+            } else {
+              const code = readErrorCode(err);
+              tracker.fail(jobId, code);
               process.stderr.write(
                 `${JSON.stringify({ component: "lorebook-index", event: "warm_failed", lorebookId, code })}\n`,
               );
             }
           }
-          if (pending.delete(lorebookId) && !deps.shutdownSignal?.aborted) {
-            shouldRun = true;
+          const queuedTrigger = pendingTriggers.get(lorebookId);
+          if (queuedTrigger !== undefined && !deps.shutdownSignal?.aborted) {
+            pendingTriggers.delete(lorebookId);
+            nextTrigger = queuedTrigger;
           }
         }
       } finally {
+        if (currentJobId !== null) {
+          tracker.discard(currentJobId);
+          currentJobId = null;
+        }
         if (inFlight.get(lorebookId) === job) {
           inFlight.delete(lorebookId);
         }
@@ -652,19 +766,76 @@ export function createLorebookIndexWarmer(
   const runExclusive = <T>(
     lorebookId: string,
     taskName: string,
-    fn: (signal: AbortSignal | undefined) => Promise<T>,
+    fn: (
+      signal: AbortSignal | undefined,
+      report: LorebookIndexProgressReporter,
+    ) => Promise<T>,
     callerSignal?: AbortSignal,
+    track?: TrackExclusiveJobOptions,
   ): Promise<T> => {
     const combinedSignal = linkAbortSignals(callerSignal, deps.shutdownSignal);
     const previous = inFlight.get(lorebookId);
+    const jobId = track
+      ? tracker.begin({
+          lorebookId,
+          bookName: readBookName(lorebookId),
+          kind: track.kind,
+          trigger: track.trigger,
+          phase: previous
+            ? "queued"
+            : track.kind === "enrich"
+              ? "enriching"
+              : "embedding",
+        })
+      : null;
+    let completedReported = false;
+    const reporter: LorebookIndexProgressReporter =
+      jobId === null
+        ? NOOP_PROGRESS_REPORTER
+        : {
+            update: (patch) => {
+              tracker.update(jobId, patch);
+            },
+            complete: (summary) => {
+              completedReported = true;
+              tracker.complete(jobId, summary);
+            },
+          };
     const job = (async (): Promise<T> => {
-      if (previous) {
-        await previous.catch(() => undefined);
+      try {
+        if (previous) {
+          await previous.catch(() => undefined);
+        }
+        if (!combinedSignal?.aborted) {
+          pendingTriggers.delete(lorebookId);
+          if (jobId !== null && track) {
+            tracker.update(jobId, {
+              bookName: readBookName(lorebookId),
+              phase: track.kind === "enrich" ? "enriching" : "embedding",
+            });
+          }
+        }
+        const value = await fn(combinedSignal, reporter);
+        if (jobId !== null) {
+          if (combinedSignal?.aborted) {
+            tracker.discard(jobId);
+          } else if (!completedReported) {
+            tracker.complete(jobId, { total: 0, hasEmbeddingModel: true });
+          }
+        }
+        return value;
+      } catch (err) {
+        if (jobId !== null) {
+          if (err instanceof AppError && err.code === "LOREBOOK_NOT_FOUND") {
+            tracker.clearLorebook(lorebookId);
+          } else if (combinedSignal?.aborted) {
+            tracker.discard(jobId);
+          } else {
+            tracker.fail(jobId, readErrorCode(err));
+          }
+        }
+        throw err;
       }
-      if (!combinedSignal?.aborted) {
-        pending.delete(lorebookId);
-      }
-      return await fn(combinedSignal);
     })();
     const settled = job.then(
       () => undefined,
@@ -675,8 +846,10 @@ export function createLorebookIndexWarmer(
       if (inFlight.get(lorebookId) === wrapped) {
         inFlight.delete(lorebookId);
       }
-      if (pending.delete(lorebookId) && !deps.shutdownSignal?.aborted) {
-        enqueue(lorebookId);
+      const queuedTrigger = pendingTriggers.get(lorebookId);
+      if (queuedTrigger !== undefined && !deps.shutdownSignal?.aborted) {
+        pendingTriggers.delete(lorebookId);
+        enqueue(lorebookId, queuedTrigger);
       }
     });
     inFlight.set(lorebookId, wrapped);
@@ -687,13 +860,38 @@ export function createLorebookIndexWarmer(
   const runSerializedReindex = (
     lorebookId: string,
     callerSignal?: AbortSignal,
+    trigger: LorebookIndexJobTrigger = "manual",
   ): Promise<LorebookReindexResponse> =>
     runExclusive(
       lorebookId,
       "lorebook-reindex",
-      (signal) => reindexLorebook(deps, lorebookId, { signal }),
+      async (signal, report) => {
+        const result = await reindexLorebook(deps, lorebookId, {
+          signal,
+          onProgress: (progress) => {
+            report.update(progress);
+          },
+        });
+        if (!signal?.aborted) {
+          report.complete({
+            total: result.total,
+            embedded: result.embedded,
+            reused: result.skipped,
+            failed: result.failed,
+            hasEmbeddingModel: result.model !== null,
+          });
+        }
+        return result;
+      },
       callerSignal,
+      { kind: "vector", trigger },
     );
 
-  return { enqueue, runExclusive, runSerializedReindex };
+  return {
+    enqueue,
+    runExclusive,
+    runSerializedReindex,
+    clearLorebook: (lorebookId) => tracker.clearLorebook(lorebookId),
+    getIndexStatus: () => tracker.snapshot(),
+  };
 }
