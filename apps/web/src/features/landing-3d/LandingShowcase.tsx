@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight, Eye, EyeOff, Maximize2, Minimize2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SpatialErrorBoundary } from "../memory-3d/viewport/SpatialErrorBoundary.tsx";
@@ -40,7 +40,7 @@ function OrbitalSeal({ className = "size-[22px]" }: { readonly className?: strin
         cx="10"
         cy="10"
         r="2.7"
-        fill="#0b0b0c"
+        fill="var(--oa-canvas)"
         stroke="currentColor"
         strokeWidth="1.25"
       />
@@ -50,6 +50,7 @@ function OrbitalSeal({ className = "size-[22px]" }: { readonly className?: strin
 }
 
 export function LandingShowcase() {
+  const navigate = useNavigate();
   const reducedMotion = usePrefersReducedMotion();
   const rootRef = useRef<HTMLElement | null>(null);
   const pointer = useRef<PointerOffset>({ x: 0, y: 0 });
@@ -86,6 +87,36 @@ export function LandingShowcase() {
       document.removeEventListener("fullscreenchange", handleChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (pureView) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Enter" ||
+        event.repeat ||
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("button, a, input, textarea, select")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      void navigate({ to: "/app" });
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [navigate, pureView]);
 
   const togglePureView = useCallback(() => {
     setPureView((prev) => {
@@ -141,28 +172,33 @@ export function LandingShowcase() {
       {/* Whisper-quiet outer vignette & lower edge floor; zero center blotch over core */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_48%,transparent_58%,rgba(11,11,12,0.56)_100%)]"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_48%,transparent_58%,rgba(15,15,16,0.56)_100%)]"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-[linear-gradient(to_top,rgba(11,11,12,0.34)_0%,transparent_100%)]"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-[linear-gradient(to_top,rgba(15,15,16,0.38)_0%,transparent_100%)]"
       />
 
-      {/* Top corners: unified brand seal + wordmark (left, matches /app sidebar) & unboxed controls (right) */}
+      {/* Top corners: unified brand seal + wordmark + brief tagline (left) & unboxed controls (right) */}
       <header
-        className="pointer-events-none relative z-[var(--oa-z-base)] flex w-full items-center justify-between px-6 sm:px-9"
+        className="pointer-events-none relative z-[var(--oa-z-base)] flex w-full items-start justify-between px-6 sm:px-9"
         style={{
           paddingTop: "max(20px, env(safe-area-inset-top))",
         }}
       >
         <div
           aria-hidden={pureView}
-          className={`flex items-center gap-2.5 ${foregroundClass}`}
+          className={`flex flex-col gap-0.5 ${foregroundClass}`}
         >
-          <OrbitalSeal className="size-5 shrink-0 text-[var(--oa-gold)]" />
-          <h1 className="text-oa-brand font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
-            Parallax
-          </h1>
+          <div className="flex items-center gap-2.5">
+            <OrbitalSeal className="size-5 shrink-0 text-[var(--oa-gold)]" />
+            <h1 className="text-oa-brand font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
+              Parallax
+            </h1>
+          </div>
+          <p className="pl-[30px] text-oa-micro tracking-[0.06em] text-[var(--oa-ink-3)]">
+            长线叙事与记忆观测台
+          </p>
         </div>
 
         <nav
@@ -175,7 +211,7 @@ export function LandingShowcase() {
             type="button"
             aria-pressed={pureView}
             onClick={togglePureView}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-oa-meta text-[var(--oa-ink-3)] transition-[background-color,color] duration-[150ms] ease-[var(--motion-ease-default)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-oa-meta text-[var(--oa-ink-2)] transition-[background-color,color] duration-[150ms] ease-[var(--motion-ease-default)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
           >
             {pureView ? (
               <Eye className="size-3.5" aria-hidden="true" />
@@ -187,14 +223,14 @@ export function LandingShowcase() {
 
           <span
             aria-hidden="true"
-            className="h-3 w-px bg-[var(--oa-line-soft)]"
+            className="h-3 w-px bg-[var(--oa-line)]"
           />
 
           <button
             type="button"
             aria-pressed={fullscreen}
             onClick={toggleFullscreen}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-oa-meta text-[var(--oa-ink-3)] transition-[background-color,color] duration-[150ms] ease-[var(--motion-ease-default)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-oa-meta text-[var(--oa-ink-2)] transition-[background-color,color] duration-[150ms] ease-[var(--motion-ease-default)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
           >
             {fullscreen ? (
               <Minimize2 className="size-3.5" aria-hidden="true" />
@@ -220,17 +256,24 @@ export function LandingShowcase() {
             ·
           </span>
           <span ref={hudEnergy}>亮度 50% · 视界深度 0%</span>
+          <span aria-hidden="true" className="hidden text-[var(--oa-ink-4)] sm:inline">
+            ·
+          </span>
+          <span className="hidden font-sans text-[var(--oa-ink-3)] sm:inline">
+            滚轮推近视界
+          </span>
         </div>
 
         <Link
           to="/app"
           data-testid="enter-workspace-cta"
+          aria-keyshortcuts="Enter"
           tabIndex={pureView ? -1 : undefined}
           onPointerEnter={() => setCharging(true)}
           onPointerLeave={() => setCharging(false)}
           onFocus={() => setCharging(true)}
           onBlur={() => setCharging(false)}
-          className={`group inline-flex h-11 shrink-0 items-center gap-2.5 rounded-full border border-[var(--oa-line-hover)] bg-[rgba(11,11,12,0.46)] px-6 text-oa-ctl font-medium text-[var(--oa-ink-1)] backdrop-blur-[6px] transition-[border-color,background-color,color,transform] duration-[180ms] ease-[var(--motion-ease-default)] hover:border-[var(--oa-gold)] hover:bg-[rgba(214,184,138,0.08)] hover:text-[var(--oa-gold)] active:scale-[0.98] ${
+          className={`group inline-flex h-11 shrink-0 items-center gap-2.5 rounded-full border border-[rgba(232,232,234,0.28)] bg-[rgba(15,15,16,0.58)] px-6 text-oa-ctl font-medium text-[var(--oa-ink-1)] shadow-[0_0_24px_rgba(214,184,138,0.08)] backdrop-blur-[6px] transition-[border-color,background-color,color,box-shadow,transform] duration-[180ms] ease-[var(--motion-ease-default)] hover:border-[var(--oa-gold)] hover:bg-[rgba(214,184,138,0.12)] hover:text-[var(--oa-gold)] hover:shadow-[0_0_30px_rgba(214,184,138,0.22)] focus-visible:outline-[1.5px] focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-gold)] active:scale-[0.98] ${
             pureView ? "pointer-events-none" : "pointer-events-auto"
           }`}
         >

@@ -118,7 +118,7 @@ void main() {
   vec3 color = vec3(0.010, 0.012, 0.028);
   color += vec3(0.10, 0.07, 0.34) * smoothstep(0.34, 0.86, clouds) * (0.3 + 0.7 * band);
   color += vec3(0.03, 0.19, 0.27) * smoothstep(0.46, 0.9, wisps) * band * 0.75;
-  color += vec3(0.30, 0.06, 0.24) * smoothstep(0.52, 0.95, clouds * wisps * 2.0) * 0.6;
+  color += vec3(0.30, 0.06, 0.24) * smoothstep(0.52, 0.95, clouds * wisps * 2.0) * 0.48;
 
   gl_FragColor = vec4(color * mix(0.55, 1.0, uZoom), 1.0);
 }

@@ -96,14 +96,23 @@ void main() {
   vec3 p = ro + rd * tEnter;
   vec3 dir = rd;
   float minR = 1.0e3;
+  float photonBeam = 0.0;
   bool captured = false;
   vec3 col = vec3(0.0);
   float alpha = 0.0;
   float glow = 0.0;
 
-  for (int i = 0; i < 48; i += 1) {
+  for (int i = 0; i < 60; i += 1) {
     float r = length(p);
-    minR = min(minR, r);
+    if (r < minR) {
+      minR = r;
+      vec2 horiz = vec2(-p.z, p.x);
+      float horizLen = length(horiz);
+      if (horizLen > 1.0e-4) {
+        vec3 pTangent = vec3(horiz.x / horizLen, 0.0, horiz.y / horizLen);
+        photonBeam = clamp(dot(pTangent, -dir), -1.0, 1.0);
+      }
+    }
     if (r < RS * 1.02) {
       captured = true;
       break;
@@ -114,7 +123,7 @@ void main() {
 
     // Pseudo-relativistic Schwarzschild deflection with an adaptive step that
     // shrinks towards the photon sphere.
-    float dt = clamp((r - RS) * 0.24, 0.04, 0.28);
+    float dt = clamp((r - RS) * 0.20, 0.032, 0.24);
     vec3 hv = cross(p, dir);
     float h2 = dot(hv, hv);
     vec3 acc = -1.5 * RS * h2 * normalize(p) / pow(r, 4.0);
@@ -160,21 +169,29 @@ void main() {
   }
 
   vec3 haloTint = mix(vec3(0.26, 0.20, 0.62), vec3(0.46, 0.66, 1.0), clamp(glow, 0.0, 1.0));
-  vec3 color = col + haloTint * glow * 0.55;
+  float scatterWeight = captured ? 0.08 : 0.50;
+  vec3 color = col + haloTint * glow * scatterWeight;
   float a = alpha;
 
   if (captured) {
-    // Nothing escapes the horizon: fully opaque shadow behind whatever disk
+    // Nothing escapes the horizon: deep shadow behind whatever foreground disk
     // emission was already collected in front of it.
+    color += (1.0 - alpha) * vec3(0.012, 0.013, 0.022);
     a = 1.0;
   } else {
-    // Razor-thin photon ring at the critical impact parameter.
-    float d = (minR - 1.52 * RS) / 0.045;
-    float ring = exp(-d * d);
-    color += mix(vec3(1.0, 0.96, 0.90), vec3(0.70, 0.90, 1.0), 0.6) * ring * 1.5;
-    a = max(a, ring);
+    // Asymmetric, radially feathered photon ring in place of a uniform hard edge.
+    float beamBias = smoothstep(-0.85, 0.85, photonBeam);
+    float radialDist = max(minR - 1.50 * RS, 0.0);
+    float dCore = (minR - 1.515 * RS) / 0.056;
+    float ringCore = exp(-dCore * dCore) * mix(0.42, 1.05, beamBias);
+    float ringFeather = exp(-radialDist / 0.145) * mix(0.18, 0.42, beamBias);
+    float outerMist = exp(-radialDist / 0.36) * 0.10;
+    vec3 ringTint = mix(vec3(1.0, 0.90, 0.74), vec3(0.74, 0.92, 1.0), beamBias * 0.72);
+    color += ringTint * (ringCore + ringFeather) + haloTint * outerMist;
+    a = max(a, clamp(ringCore * 0.92 + ringFeather + outerMist, 0.0, 1.0));
   }
 
+  color = vec3(1.0) - exp(-color * 1.25);
   gl_FragColor = vec4(color * uReveal, a * rim * uReveal);
 }
 `;
