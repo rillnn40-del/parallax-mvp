@@ -121,6 +121,17 @@ export function getLoreEntryDisplayTitle(entry: LorebookEntryDto): string {
   return "未命名词条";
 }
 
+/** Formats stored entry body into a quiet display-only preview line without Markdown markers. */
+export function formatLoreEntryPreview(content: string): string {
+  return content
+    .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+)/gm, "")
+    .replace(/\*\*/g, "")
+    .replace(/__/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function entryMatchesTitle(
   entry: LorebookEntryDto,
   normalizedQuery: string,

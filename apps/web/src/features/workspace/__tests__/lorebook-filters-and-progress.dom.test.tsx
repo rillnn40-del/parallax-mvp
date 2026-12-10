@@ -30,6 +30,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatLoreEntryPreview } from "../lorebooks/useLorebooks.ts";
 import { parseWorkspaceRouteSearch } from "../navigation.ts";
 import { ActionTooltipProvider } from "../shared/ActionTooltip.tsx";
 import {
@@ -322,8 +323,14 @@ function stubFetch(config: {
   );
 }
 
-describe("lorebook enabled/disabled orthogonal filters", () => {
-  it("combines scope/status with enabled filters in both library and detail views and preserves them on back", async () => {
+describe("lorebook enabled/disabled orthogonal filter popover", () => {
+  it("strips Markdown noise markers in display previews while keeping RP macros intact", () => {
+    expect(
+      formatLoreEntryPreview("# 泰拉 基本信息\n- **故事**发生在 `{{char}}` 与 {{user}} 之间\n> 引文 — v0.6"),
+    ).toBe("泰拉 基本信息 故事发生在 {{char}} 与 {{user}} 之间 引文 — v0.6");
+  });
+
+  it("opens anchored filter popovers in library and detail views, displays removable chips, switches density, and preserves state on back", async () => {
     const books: LorebookDto[] = [
       makeLorebook({
         id: "lb_g_on",
@@ -332,7 +339,12 @@ describe("lorebook enabled/disabled orthogonal filters", () => {
         enabled: true,
         entries: [
           makeEntry("lb_g_on", 1, { name: "常驻启用", constant: true, enabled: true }),
-          makeEntry("lb_g_on", 2, { name: "常驻停用", constant: true, enabled: false }),
+          makeEntry("lb_g_on", 2, {
+            name: "常驻停用",
+            constant: true,
+            enabled: false,
+            content: "## 标题\n- **重点**设定",
+          }),
           makeEntry("lb_g_on", 3, { name: "关键词启用", constant: false, enabled: true }),
           makeEntry("lb_g_on", 4, { name: "关键词停用", constant: false, enabled: false }),
         ],
@@ -355,54 +367,73 @@ describe("lorebook enabled/disabled orthogonal filters", () => {
     renderWorkspace("/app?view=lorebooks&session=sess_1");
     await screen.findByTestId("lorebook-row-lb_g_on");
 
-    // Scope `global` updates enabled counters orthogonally (2 total: 1 enabled, 1 disabled).
+    // Collapsed by default with zero active filter count badge or chip strip.
+    expect(screen.queryByTestId("lorebook-filter-popover")).toBeNull();
+    expect(screen.queryByTestId("lorebook-filter-btn-count")).toBeNull();
+
+    // Open library popover: scope `global` updates enabled counters orthogonally.
+    fireEvent.click(screen.getByTestId("lorebook-filter-btn"));
+    await screen.findByTestId("lorebook-filter-popover");
     fireEvent.click(screen.getByTestId("lorebook-scope-global"));
     expect(screen.getByTestId("lorebook-enabled-enabled").textContent).toContain("1");
     expect(screen.getByTestId("lorebook-enabled-disabled").textContent).toContain("1");
 
     fireEvent.click(screen.getByTestId("lorebook-enabled-disabled"));
+    expect(screen.getByTestId("lorebook-filter-btn-count").textContent).toBe("2");
     expect(screen.queryByTestId("lorebook-row-lb_g_on")).toBeNull();
     expect(screen.getByTestId("lorebook-row-lb_g_off")).toBeTruthy();
     expect(screen.queryByTestId("lorebook-row-lb_c_off")).toBeNull();
+    expect(screen.getByTestId("lorebook-chip-scope")).toBeTruthy();
+    expect(screen.getByTestId("lorebook-chip-enabled")).toBeTruthy();
 
     // Returning from detail view restores both scopeFilter and enabledFilter.
     fireEvent.click(screen.getByTestId("lorebook-open-lb_g_off"));
     await screen.findByTestId("lorebook-detail-view");
     fireEvent.click(screen.getByTestId("lorebook-detail-back-btn"));
     await screen.findByTestId("lorebook-library-view");
-    expect(
-      screen.getByTestId("lorebook-scope-global").getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(
-      screen.getByTestId("lorebook-enabled-disabled").getAttribute("aria-pressed"),
-    ).toBe("true");
+    expect(screen.getByTestId("lorebook-filter-btn-count").textContent).toBe("2");
     expect(screen.getByTestId("lorebook-row-lb_g_off")).toBeTruthy();
     expect(screen.queryByTestId("lorebook-row-lb_g_on")).toBeNull();
 
-    // Switch to `lb_g_on` and combine trigger-status + enabled filter inside detail view.
-    fireEvent.click(screen.getByTestId("lorebook-enabled-enabled"));
+    // Removing the enabled chip inline brings back the enabled global book.
+    fireEvent.click(screen.getByTestId("lorebook-chip-enabled"));
+    expect(screen.getByTestId("lorebook-filter-btn-count").textContent).toBe("1");
+    expect(screen.getByTestId("lorebook-row-lb_g_on")).toBeTruthy();
+
+    // Open `lb_g_on` and filter + toggle compact density via detail popover.
     fireEvent.click(screen.getByTestId("lorebook-open-lb_g_on"));
     await screen.findByTestId("lore-entry-list");
+    expect(screen.getByText("标题 重点设定")).toBeTruthy();
+    expect(screen.queryByTestId("lore-entry-filter-popover")).toBeNull();
 
+    fireEvent.click(screen.getByTestId("lore-entry-filter-btn"));
+    await screen.findByTestId("lore-entry-filter-popover");
     fireEvent.click(screen.getByTestId("lore-status-constant"));
     fireEvent.click(screen.getByTestId("lore-entry-enabled-disabled"));
+    fireEvent.click(screen.getByTestId("lore-density-compact"));
+
     const list = screen.getByTestId("lore-entry-list");
+    expect(list.getAttribute("data-compact")).toBe("true");
     expect(within(list).getAllByRole("listitem")).toHaveLength(1);
     expect(screen.getByText("常驻停用")).toBeTruthy();
+    expect(screen.getByTestId("lore-entry-filter-btn-count").textContent).toBe("2");
 
     // Preserved across Level-3 entry-edit back navigation.
     fireEvent.click(screen.getByTestId("lore-entry-open-entry_2"));
     await screen.findByTestId("lore-entry-edit-view");
     fireEvent.click(screen.getByTestId("lore-entry-back-btn"));
     await screen.findByTestId("lorebook-detail-view");
-    expect(
-      screen.getByTestId("lore-status-constant").getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(
-      screen.getByTestId("lore-entry-enabled-disabled").getAttribute("aria-pressed"),
-    ).toBe("true");
+    expect(screen.getByTestId("lore-entry-filter-btn-count").textContent).toBe("2");
+    expect(screen.getByTestId("lore-entry-list").getAttribute("data-compact")).toBe("true");
     expect(screen.getByText("常驻停用")).toBeTruthy();
     expect(screen.queryByText("常驻启用")).toBeNull();
+
+    // Clear strip resets attribute filters without touching density.
+    fireEvent.click(screen.getByTestId("lore-entry-filter-clear"));
+    expect(screen.queryByTestId("lore-entry-filter-btn-count")).toBeNull();
+    expect(
+      within(screen.getByTestId("lore-entry-list")).getAllByRole("listitem"),
+    ).toHaveLength(4);
   });
 });
 

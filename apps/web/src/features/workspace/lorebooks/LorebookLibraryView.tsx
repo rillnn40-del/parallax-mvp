@@ -12,16 +12,22 @@ import {
 } from "lucide-react";
 import {
   type DragEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
+import {
+  type ActiveFilterChip,
+  ActiveFilterStrip,
+  FilterPopover,
+  FilterPopoverGroup,
+} from "../shared/FilterPopover.tsx";
 import { CassiniArcs } from "../shared/Motifs.tsx";
 import {
   DelayedSkeleton,
-  OaBadge,
   OaButton,
   OaSwitch,
   StageHeader,
@@ -282,6 +288,37 @@ export function LorebookLibraryView({
     void runFileImport(file);
   };
 
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (scopeFilter !== "all") {
+      const label =
+        SCOPE_OPTIONS.find((o) => o.value === scopeFilter)?.label ?? scopeFilter;
+      chips.push({
+        key: "scope",
+        label,
+        testId: "lorebook-chip-scope",
+        onRemove: () => setScopeFilter("all"),
+      });
+    }
+    if (enabledFilter !== "all") {
+      const label =
+        LORE_ENABLED_FILTER_OPTIONS.find((o) => o.value === enabledFilter)
+          ?.label ?? enabledFilter;
+      chips.push({
+        key: "enabled",
+        label,
+        testId: "lorebook-chip-enabled",
+        onRemove: () => setEnabledFilter("all"),
+      });
+    }
+    return chips;
+  }, [enabledFilter, scopeFilter]);
+
+  const resetAttributeFilters = useCallback(() => {
+    setScopeFilter("all");
+    setEnabledFilter("all");
+  }, []);
+
   const hasFilters =
     scopeFilter !== "all" ||
     enabledFilter !== "all" ||
@@ -373,81 +410,63 @@ export function LorebookLibraryView({
         className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-8"
       >
         <div className="oa-optical-col oa-col">
-          {/* Cross-book IME search & scope pills */}
-          <div className="mb-5 space-y-3">
-            <ScopedSearchInput
-              value={search.inputValue}
-              onValueChange={search.setInputValue}
-              onClear={() => search.setImmediate("")}
-              scope={searchScope}
-              onScopeChange={setSearchScope}
-              ime={search.ime}
-              ariaLabel="跨书搜索世界书与词条"
-              scopeAriaLabel="世界书搜索范围"
-              placeholder={LOREBOOK_SEARCH_PLACEHOLDERS[searchScope]}
-              inputTestId="lorebook-library-search"
-              scopeTestIdPrefix="lorebook-library-search-scope"
-            />
-
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <div
-                role="group"
-                aria-label="按作用范围筛选"
-                className="flex flex-wrap items-center gap-1.5"
+          {/* Unified single-row cross-book search & anchored filter popover */}
+          <div className="mb-5 space-y-2.5">
+            <div className="flex flex-wrap items-stretch gap-2 sm:flex-nowrap">
+              <ScopedSearchInput
+                value={search.inputValue}
+                onValueChange={search.setInputValue}
+                onClear={() => search.setImmediate("")}
+                scope={searchScope}
+                onScopeChange={setSearchScope}
+                ime={search.ime}
+                ariaLabel="跨书搜索世界书与词条"
+                scopeAriaLabel="世界书搜索范围"
+                placeholder={LOREBOOK_SEARCH_PLACEHOLDERS[searchScope]}
+                inputTestId="lorebook-library-search"
+                scopeTestIdPrefix="lorebook-library-search-scope"
+              />
+              <FilterPopover
+                activeCount={activeFilterChips.length}
+                onReset={resetAttributeFilters}
+                ariaLabel="筛选世界书"
+                triggerTestId="lorebook-filter-btn"
+                popupTestId="lorebook-filter-popover"
+                resetTestId="lorebook-filter-reset"
               >
-                {SCOPE_OPTIONS.map((opt) => {
-                  const selected = scopeFilter === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      data-testid={`lorebook-scope-${opt.value}`}
-                      aria-pressed={selected}
-                      onClick={() => setScopeFilter(opt.value)}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-oa-meta transition-[background-color,border-color,color] duration-[140ms] ${
-                        selected
-                          ? "border-[var(--oa-gold-line)] bg-[var(--oa-gold-soft)] text-[var(--oa-gold)]"
-                          : "border-[var(--oa-line)] text-[var(--oa-ink-2)] hover:border-[var(--oa-line-hover)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
-                      }`}
-                    >
-                      <span>{opt.label}</span>
-                      <span className="oa-tnum text-oa-micro opacity-75">
-                        {String(counts[opt.value])}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div
-                role="group"
-                aria-label="按启用状态筛选世界书"
-                className="flex items-center gap-1 sm:ml-auto"
-              >
-                {LORE_ENABLED_FILTER_OPTIONS.map((opt) => {
-                  const active = enabledFilter === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      data-testid={`lorebook-enabled-${opt.value}`}
-                      aria-pressed={active}
-                      onClick={() => setEnabledFilter(opt.value)}
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-oa-meta transition-[background-color,color] duration-[120ms] ${
-                        active
-                          ? "bg-[var(--oa-gold-soft)] font-medium text-[var(--oa-gold)]"
-                          : "text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
-                      }`}
-                    >
-                      <span>{opt.label}</span>
-                      <span className="oa-tnum text-oa-micro opacity-75">
-                        {String(enabledCounts[opt.value])}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                <FilterPopoverGroup
+                  label="作用范围"
+                  value={scopeFilter}
+                  defaultValue="all"
+                  onChange={setScopeFilter}
+                  options={SCOPE_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: opt.label,
+                    count: counts[opt.value],
+                    testId: `lorebook-scope-${opt.value}`,
+                  }))}
+                />
+                <FilterPopoverGroup
+                  label="启用状态"
+                  value={enabledFilter}
+                  defaultValue="all"
+                  onChange={setEnabledFilter}
+                  options={LORE_ENABLED_FILTER_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: opt.label,
+                    count: enabledCounts[opt.value],
+                    testId: `lorebook-enabled-${opt.value}`,
+                  }))}
+                />
+              </FilterPopover>
             </div>
+
+            <ActiveFilterStrip
+              chips={activeFilterChips}
+              summary={`匹配 ${String(matchedBooks.length)} / ${String(lorebooks.length)} 本`}
+              onClear={resetAttributeFilters}
+              clearTestId="lorebook-filter-clear"
+            />
           </div>
 
           {importError ? (
@@ -591,9 +610,15 @@ export function LorebookLibraryView({
                         <span className="truncate text-oa-body font-medium text-[var(--oa-ink-1)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]">
                           {lorebook.name}
                         </span>
-                        <OaBadge tone={boundCharName ? "neutral" : "gold"}>
+                        <span
+                          className={`shrink-0 rounded-[var(--oa-r-in)] px-1.5 py-0.5 text-oa-micro ${
+                            boundCharName
+                              ? "bg-[var(--oa-fill-soft)] text-[var(--oa-ink-3)]"
+                              : "bg-[var(--oa-gold-soft)] text-[var(--oa-gold)]"
+                          }`}
+                        >
                           {boundCharName ? `绑定 · ${boundCharName}` : "全局生效"}
-                        </OaBadge>
+                        </span>
                         {normalizedQuery.length > 0 && matchedEntryCount > 0 ? (
                           <span
                             data-testid={`lorebook-hit-count-${lorebook.id}`}

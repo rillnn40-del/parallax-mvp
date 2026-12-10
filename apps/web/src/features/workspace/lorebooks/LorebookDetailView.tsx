@@ -18,6 +18,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -27,6 +28,12 @@ import {
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
 import { ConfirmDialog } from "../shared/ConfirmDialog.tsx";
 import { DirtySaveBar } from "../shared/DirtySaveBar.tsx";
+import {
+  type ActiveFilterChip,
+  ActiveFilterStrip,
+  FilterPopover,
+  FilterPopoverGroup,
+} from "../shared/FilterPopover.tsx";
 import { CassiniArcs } from "../shared/Motifs.tsx";
 import {
   DelayedSkeleton,
@@ -67,6 +74,7 @@ import {
   type LorebookMutationResult,
   entryMatchesQuery,
   entryMatchesStatus,
+  formatLoreEntryPreview,
   getLoreEntryDisplayTitle,
   matchesEnabledFilter,
   sortLoreEntries,
@@ -142,9 +150,15 @@ const ENTRY_STATUS_OPTIONS: ReadonlyArray<{
   { value: "sticky", label: "粘滞" },
 ];
 
+const DENSITY_OPTIONS = [
+  { value: "comfortable" as const, label: "舒适", testId: "lore-density-comfortable" },
+  { value: "compact" as const, label: "紧凑", testId: "lore-density-compact" },
+] as const;
+
 interface LorebookMetaFormBodyProps {
   readonly initialLorebook: LorebookDto | null;
   readonly isCreate: boolean;
+  readonly metaSummary?: ReactNode;
   readonly defaultCharacterId: string | null;
   readonly characters: readonly CharacterDto[];
   readonly latestVersion: number;
@@ -162,6 +176,7 @@ interface LorebookMetaFormBodyProps {
 function LorebookMetaFormBody({
   initialLorebook,
   isCreate,
+  metaSummary,
   defaultCharacterId,
   characters,
   latestVersion,
@@ -605,27 +620,36 @@ function LorebookMetaFormBody({
         <Collapsible.Root
           open={settingsOpen}
           onOpenChange={onSettingsOpenChange}
-          className="mb-5"
+          className="mb-3.5"
         >
-          <Collapsible.Trigger
-            data-testid="lorebook-settings-toggle"
-            className="inline-flex items-center gap-1.5 rounded-[var(--oa-r-ctl)] px-2 py-1 text-oa-meta text-[var(--oa-ink-3)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
-          >
-            <Settings2 className="size-3.5" aria-hidden="true" />
-            <span>书本设置</span>
-            {isDirty ? (
-              <span
-                aria-label="书本设置有未保存改动"
-                className="size-1.5 rounded-full bg-[var(--oa-gold)]"
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+            {metaSummary ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-oa-meta text-[var(--oa-ink-3)]">
+                {metaSummary}
+              </div>
+            ) : (
+              <span />
+            )}
+            <Collapsible.Trigger
+              data-testid="lorebook-settings-toggle"
+              className="-mr-2 inline-flex shrink-0 items-center gap-1.5 rounded-[var(--oa-r-ctl)] px-2 py-1 text-oa-meta text-[var(--oa-ink-3)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
+            >
+              <Settings2 className="size-3.5" aria-hidden="true" />
+              <span>书本设置</span>
+              {isDirty ? (
+                <span
+                  aria-label="书本设置有未保存改动"
+                  className="size-1.5 rounded-full bg-[var(--oa-gold)]"
+                />
+              ) : null}
+              <ChevronRight
+                aria-hidden="true"
+                className={`size-3.5 transition-transform duration-[140ms] ${
+                  settingsOpen ? "rotate-90" : "rotate-0"
+                }`}
               />
-            ) : null}
-            <ChevronRight
-              aria-hidden="true"
-              className={`size-3.5 transition-transform duration-[140ms] ${
-                settingsOpen ? "rotate-90" : "rotate-0"
-              }`}
-            />
-          </Collapsible.Trigger>
+            </Collapsible.Trigger>
+          </div>
           <Collapsible.Panel className="oa-collapsible-panel mt-3 border-l-2 border-[var(--oa-line)] py-1 pl-4">
             {formFields}
           </Collapsible.Panel>
@@ -853,6 +877,38 @@ export function LorebookDetailView({
     );
   }, [characters, lorebook?.characterId]);
 
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (enabledFilter !== "all") {
+      const label =
+        LORE_ENABLED_FILTER_OPTIONS.find((o) => o.value === enabledFilter)
+          ?.label ?? enabledFilter;
+      chips.push({
+        key: "enabled",
+        label,
+        testId: "lore-entry-chip-enabled",
+        onRemove: () => setEnabledFilter("all"),
+      });
+    }
+    if (statusFilter !== "all") {
+      const label =
+        ENTRY_STATUS_OPTIONS.find((o) => o.value === statusFilter)?.label ??
+        statusFilter;
+      chips.push({
+        key: "status",
+        label,
+        testId: "lore-entry-chip-status",
+        onRemove: () => setStatusFilter("all"),
+      });
+    }
+    return chips;
+  }, [enabledFilter, statusFilter]);
+
+  const resetAttributeFilters = useCallback(() => {
+    setStatusFilter("all");
+    setEnabledFilter("all");
+  }, []);
+
   const formKey = isCreate
     ? `new:${defaultCharacterId ?? "global"}:${String(reloadNonce)}`
     : `${lorebook?.id ?? "none"}:${String(reloadNonce)}`;
@@ -962,39 +1018,46 @@ export function LorebookDetailView({
           className="min-h-0 flex-1 overflow-y-auto px-5 pt-3 pb-28 sm:px-8"
         >
           <div className="oa-optical-col oa-col">
-            {!isCreate && lorebook ? (
-              <div className="mb-3 flex flex-wrap items-center gap-2 text-oa-meta text-[var(--oa-ink-3)]">
-                <OaBadge tone={boundCharName ? "neutral" : "gold"}>
-                  {boundCharName ? `绑定 · ${boundCharName}` : "全局生效"}
-                </OaBadge>
-                <span className="oa-tnum">
-                  扫描深度 {String(lorebook.scanDepth)} 轮 · 预算{" "}
-                  {String(lorebook.tokenBudget)} Token
-                </span>
-                {!lorebook.enabled ? (
-                  <OaBadge tone="warn">已停用</OaBadge>
-                ) : null}
-                {lorebook.staticPrefixMode &&
-                lorebook.staticPrefixMode !== "auto" ? (
-                  <OaBadge tone={lorebook.staticPrefixMode === "always" ? "gold" : "neutral"}>
-                    {LOREBOOK_STATIC_PREFIX_LABELS[lorebook.staticPrefixMode]}
-                  </OaBadge>
-                ) : null}
-              </div>
-            ) : null}
-
-            {!isCreate && lorebook && indexingJob ? (
-              <LorebookIndexProgressBar
-                job={indexingJob}
-                variant="banner"
-                testId="lorebook-detail-progress"
-              />
-            ) : null}
-
             <LorebookMetaFormBody
               key={formKey}
               initialLorebook={isCreate ? null : lorebook}
               isCreate={isCreate}
+              metaSummary={
+                !isCreate && lorebook ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 text-[var(--oa-ink-2)]">
+                      {!boundCharName ? (
+                        <span
+                          aria-hidden="true"
+                          className="size-[5px] shrink-0 rounded-full bg-[var(--oa-gold-dim)]"
+                        />
+                      ) : null}
+                      <span>
+                        {boundCharName ? `绑定 · ${boundCharName}` : "全局生效"}
+                      </span>
+                    </span>
+                    <span className="oa-tnum">
+                      · 扫描深度 {String(lorebook.scanDepth)} 轮 · 预算{" "}
+                      {String(lorebook.tokenBudget)} Token
+                    </span>
+                    {!lorebook.enabled ? (
+                      <OaBadge tone="warn">已停用</OaBadge>
+                    ) : null}
+                    {lorebook.staticPrefixMode &&
+                    lorebook.staticPrefixMode !== "auto" ? (
+                      <OaBadge
+                        tone={
+                          lorebook.staticPrefixMode === "always"
+                            ? "gold"
+                            : "neutral"
+                        }
+                      >
+                        {LOREBOOK_STATIC_PREFIX_LABELS[lorebook.staticPrefixMode]}
+                      </OaBadge>
+                    ) : null}
+                  </>
+                ) : undefined
+              }
               defaultCharacterId={defaultCharacterId}
               characters={characters}
               latestVersion={lorebook?.version ?? 1}
@@ -1012,101 +1075,92 @@ export function LorebookDetailView({
               onRegisterDirtyGuard={onRegisterDirtyGuard}
             />
 
+            {!isCreate && lorebook && indexingJob ? (
+              <LorebookIndexProgressBar
+                job={indexingJob}
+                variant="banner"
+                testId="lorebook-detail-progress"
+              />
+            ) : null}
+
             {!isCreate && lorebook ? (
               <>
-                {/* Entry search & status filter bar */}
-                <div className="mb-5 space-y-3">
-                  <ScopedSearchInput
-                    value={search.inputValue}
-                    onValueChange={search.setInputValue}
-                    onClear={() => search.setImmediate("")}
-                    scope={searchScope}
-                    onScopeChange={setSearchScope}
-                    ime={search.ime}
-                    ariaLabel="筛选词条"
-                    clearAriaLabel="清空词条筛选"
-                    scopeAriaLabel="词条搜索范围"
-                    placeholder={ENTRY_SEARCH_PLACEHOLDERS[searchScope]}
-                    inputTestId="lorebook-entry-search"
-                    scopeTestIdPrefix="lore-entry-search-scope"
-                  />
-
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
-                    <div
-                      role="group"
-                      aria-label="按触发方式筛选词条"
-                      className="flex flex-wrap items-center gap-1.5"
-                    >
-                      {ENTRY_STATUS_OPTIONS.map((opt) => {
-                        const selected = statusFilter === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            data-testid={`lore-status-${opt.value}`}
-                            aria-pressed={selected}
-                            onClick={() => setStatusFilter(opt.value)}
-                            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-oa-meta transition-[background-color,border-color,color] duration-[140ms] ${
-                              selected
-                                ? "border-[var(--oa-gold-line)] bg-[var(--oa-gold-soft)] text-[var(--oa-gold)]"
-                                : "border-[var(--oa-line)] text-[var(--oa-ink-2)] hover:border-[var(--oa-line-hover)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
-                            }`}
-                          >
-                            <span>{opt.label}</span>
-                            <span className="oa-tnum text-oa-micro opacity-75">
-                              {String(counts[opt.value])}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <span
-                      aria-hidden="true"
-                      className="hidden h-3.5 w-px bg-[var(--oa-rule)] sm:inline-block"
+                {/* Unified single-row search & anchored filter popover */}
+                <div className="mb-5 space-y-2.5">
+                  <div className="flex flex-wrap items-stretch gap-2 sm:flex-nowrap">
+                    <ScopedSearchInput
+                      value={search.inputValue}
+                      onValueChange={search.setInputValue}
+                      onClear={() => search.setImmediate("")}
+                      scope={searchScope}
+                      onScopeChange={setSearchScope}
+                      ime={search.ime}
+                      ariaLabel="筛选词条"
+                      clearAriaLabel="清空词条筛选"
+                      scopeAriaLabel="词条搜索范围"
+                      placeholder={ENTRY_SEARCH_PLACEHOLDERS[searchScope]}
+                      inputTestId="lorebook-entry-search"
+                      scopeTestIdPrefix="lore-entry-search-scope"
                     />
-
-                    <div
-                      role="group"
-                      aria-label="按启用状态筛选词条"
-                      className="flex items-center gap-1"
-                    >
-                      {LORE_ENABLED_FILTER_OPTIONS.map((opt) => {
-                        const active = enabledFilter === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            data-testid={`lore-entry-enabled-${opt.value}`}
-                            aria-pressed={active}
-                            onClick={() => setEnabledFilter(opt.value)}
-                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-oa-meta transition-[background-color,color] duration-[120ms] ${
-                              active
-                                ? "bg-[var(--oa-gold-soft)] font-medium text-[var(--oa-gold)]"
-                                : "text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
-                            }`}
-                          >
-                            <span>{opt.label}</span>
-                            <span className="oa-tnum text-oa-micro opacity-75">
-                              {String(enabledCounts[opt.value])}
+                    <FilterPopover
+                      activeCount={activeFilterChips.length}
+                      onReset={resetAttributeFilters}
+                      ariaLabel="筛选词条"
+                      triggerTestId="lore-entry-filter-btn"
+                      popupTestId="lore-entry-filter-popover"
+                      resetTestId="lore-entry-filter-reset"
+                      footer={
+                        orderedEntries.length > 0 ? (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-oa-micro text-[var(--oa-ink-3)]">
+                              显示密度
                             </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {orderedEntries.length > 0 ? (
-                      <button
-                        type="button"
-                        data-testid="lore-compact-toggle"
-                        aria-pressed={isCompact}
-                        onClick={() => setCompactOverride(!isCompact)}
-                        className="ml-auto inline-flex h-8 items-center rounded-full px-2.5 text-oa-micro text-[var(--oa-ink-3)] transition-colors duration-[140ms] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
-                      >
-                        {isCompact ? "紧凑模式" : "舒适模式"}
-                      </button>
-                    ) : null}
+                            <SegmentedControl
+                              value={isCompact ? "compact" : "comfortable"}
+                              options={DENSITY_OPTIONS}
+                              onChange={(next) =>
+                                setCompactOverride(next === "compact")
+                              }
+                              ariaLabel="词条列表显示密度"
+                              compact
+                            />
+                          </div>
+                        ) : undefined
+                      }
+                    >
+                      <FilterPopoverGroup
+                        label="启用状态"
+                        value={enabledFilter}
+                        defaultValue="all"
+                        onChange={setEnabledFilter}
+                        options={LORE_ENABLED_FILTER_OPTIONS.map((opt) => ({
+                          value: opt.value,
+                          label: opt.label,
+                          count: enabledCounts[opt.value],
+                          testId: `lore-entry-enabled-${opt.value}`,
+                        }))}
+                      />
+                      <FilterPopoverGroup
+                        label="触发方式"
+                        value={statusFilter}
+                        defaultValue="all"
+                        onChange={setStatusFilter}
+                        options={ENTRY_STATUS_OPTIONS.map((opt) => ({
+                          value: opt.value,
+                          label: opt.label,
+                          count: counts[opt.value],
+                          testId: `lore-status-${opt.value}`,
+                        }))}
+                      />
+                    </FilterPopover>
                   </div>
+
+                  <ActiveFilterStrip
+                    chips={activeFilterChips}
+                    summary={`匹配 ${String(filteredEntries.length)} / ${String(orderedEntries.length)} 条`}
+                    onClear={resetAttributeFilters}
+                    clearTestId="lore-entry-filter-clear"
+                  />
                 </div>
 
                 {orderedEntries.length === 0 ? (
@@ -1175,9 +1229,7 @@ export function LorebookDetailView({
                     >
                       {visibleEntries.map((entry) => {
                         const title = getLoreEntryDisplayTitle(entry);
-                        const preview = entry.content
-                          .replace(/\s+/g, " ")
-                          .trim();
+                        const preview = formatLoreEntryPreview(entry.content);
                         const shownKeys = entry.keys.slice(0, 3);
                         const extraKeys = Math.max(
                           0,
@@ -1209,12 +1261,14 @@ export function LorebookDetailView({
                                   {title}
                                 </span>
                                 {entry.constant ? (
-                                  <OaBadge tone="gold">常驻</OaBadge>
+                                  <span className="shrink-0 rounded-[var(--oa-r-in)] bg-[var(--oa-gold-soft)] px-1.5 py-0.5 text-oa-micro text-[var(--oa-gold)]">
+                                    常驻
+                                  </span>
                                 ) : null}
                                 {entry.sticky > 0 ? (
-                                  <OaBadge tone="cyan">
+                                  <span className="oa-tnum shrink-0 rounded-[var(--oa-r-in)] bg-[var(--oa-cyan-soft)] px-1.5 py-0.5 text-oa-micro text-[var(--oa-cyan)]">
                                     粘滞 {String(entry.sticky)}
-                                  </OaBadge>
+                                  </span>
                                 ) : null}
                                 {shownKeys.map((keyText, keyIdx) => (
                                   <span
