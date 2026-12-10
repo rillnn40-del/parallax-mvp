@@ -90,12 +90,16 @@ function rerankWithFauxOverlap(
   };
 }
 
-/** Builds a bounded contextual reranker input combining entity header fields and KWIC excerpt. */
+/**
+ * Builds a bounded contextual reranker input combining entity header fields and KWIC excerpt,
+ * falling back to collapsed leading body content when a vector-only hit has no lexical KWIC snippet.
+ */
 export function formatLorebookRerankDocument(args: {
   readonly title: string;
   readonly aliases?: readonly string[];
   readonly summary?: string;
   readonly kwicSnippet?: string;
+  readonly fallbackContent?: string;
 }): string {
   const headerParts: string[] = [args.title.trim()];
   const aliases = (args.aliases ?? [])
@@ -111,7 +115,17 @@ export function formatLorebookRerankDocument(args: {
   }
   const header = headerParts.join("");
   const kwic = args.kwicSnippet?.trim() ?? "";
-  const combined = kwic.length > 0 ? `${header}\n${kwic}` : header;
+  const collapsedFallback =
+    kwic.length === 0
+      ? (args.fallbackContent ?? "").replace(/\s+/gu, " ").trim()
+      : "";
+  const excerpt =
+    kwic.length > 0
+      ? kwic
+      : collapsedFallback.length > 0 && collapsedFallback !== summary
+        ? collapsedFallback
+        : "";
+  const combined = excerpt.length > 0 ? `${header}\n${excerpt}` : header;
   return truncateCodePoints(combined, RERANK_DOC_MAX_CHARS);
 }
 

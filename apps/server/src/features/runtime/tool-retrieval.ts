@@ -532,8 +532,9 @@ export function createMainActorRetrievalTools(
             text: formatLorebookRerankDocument({
               title: item.detail.title,
               aliases: item.cached?.aliases ?? item.detail.keys,
-              summary: item.cached?.summary || item.detail.snippet120,
+              summary: item.cached?.summary || (item.kwic ? item.detail.snippet120 : ""),
               kwicSnippet: item.kwic,
+              fallbackContent: item.detail.content,
             }),
           })),
           topN: limit,

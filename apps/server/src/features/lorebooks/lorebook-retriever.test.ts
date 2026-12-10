@@ -626,4 +626,127 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
       closeDatabase(db);
     }
   });
+
+  it("balances whole-word CJK + internal bigram total weight to match English words while keeping OOV bigrams strong", () => {
+    const book = makeBook([
+      makeEntry({ id: "e_zh3", name: "魔法师", content: "魔法师" }),
+      makeEntry({ id: "e_en", name: "wizard", content: "wizard" }),
+      makeEntry({ id: "e_zh2", name: "学院", content: "学院" }),
+      makeEntry({ id: "e_en2", name: "academy", content: "academy" }),
+    ]);
+
+    const zh3 = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "魔法师",
+      queryEmbedding: null,
+    }).hits[0];
+    const en = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "wizard",
+      queryEmbedding: null,
+    }).hits[0];
+    const zh2 = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "学院",
+      queryEmbedding: null,
+    }).hits[0];
+    const en2 = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "academy",
+      queryEmbedding: null,
+    }).hits[0];
+
+    expect(zh3?.bm25Score).toBeCloseTo(en!.bm25Score, 6);
+    expect(zh2?.bm25Score).toBeCloseTo(en2!.bm25Score, 6);
+
+    // Fragmented OOV names keep full strong bigram recall weight, while cross-word bridge
+    // bigrams spanning two distinct multi-char words stay weak refinement-only tokens.
+    const oovTokens = new Map(tokenizeQueryForBm25f("艾莉丝", true).map((t) => [t.key, t]));
+    expect(oovTokens.get("b:艾莉")).toEqual({
+      key: "b:艾莉",
+      weight: 0.85,
+      canTriggerStandalone: true,
+    });
+    const bridgeTokens = new Map(tokenizeQueryForBm25f("魔法学院", true).map((t) => [t.key, t]));
+    expect(bridgeTokens.get("b:法学")?.canTriggerStandalone).toBe(false);
+    expect(bridgeTokens.get("b:法学")?.weight).toBeLessThan(0.85);
+  });
+
+  it("demotes high-DF CJK bigrams from triggering standalone lexical recall below the vector tail gate", () => {
+    const entries: LorebookEntryDto[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      entries.push(
+        makeEntry({
+          id: `e_${String(i).padStart(2, "0")}`,
+          name: `条目${String(i)}`,
+          content: i === 0 ? "艾莉拿着铁器" : i <= 6 ? "他打造的剑" : "无关记录内容",
+        }),
+      );
+    }
+    const book = makeBook(entries);
+    const lowVecs = new Map<string, Float32Array>(
+      entries.map((e) => [e.id, unitVec(0, 1)]),
+    );
+
+    const res = retrieveLorebooksBm25f({
+      books: [book],
+      vectorMap: lowVecs,
+      vectorMapModel: "mock-embed",
+      queryText: "艾莉丝的剑",
+      queryEmbedding: { model: "mock-embed", vector: unitVec(1, 0) },
+      limit: 20,
+    });
+
+    // Rare bigram `b:艾莉` (1/20 = 5%) qualifies e_00; high-DF bigram `b:的剑` (6/20 = 30% > 20%) does not.
+    expect(res.hits.map((h) => h.entry.id)).toEqual(["e_00"]);
+
+    // Even when a glue bigram itself is rare (`b:的剑` = 1/20 = 5% <= 20%), a high standalone
+    // endpoint DF (`w:的` = 18/20 = 90% > 80%) still demotes it from standalone lexical triggering.
+    const rareGlueEntries: LorebookEntryDto[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      rareGlueEntries.push(
+        makeEntry({
+          id: `g_${String(i).padStart(2, "0")}`,
+          name: `笔录${String(i)}`,
+          content:
+            i === 0
+              ? "艾莉拿着铁器"
+              : i === 1
+                ? "他打造的剑"
+                : i <= 18
+                  ? "桌上的木杯子"
+                  : "无关记录内容",
+        }),
+      );
+    }
+    const glueBook = makeBook(rareGlueEntries);
+    const glueVecs = new Map<string, Float32Array>(
+      rareGlueEntries.map((e) => [e.id, unitVec(0, 1)]),
+    );
+    const glueRes = retrieveLorebooksBm25f({
+      books: [glueBook],
+      vectorMap: glueVecs,
+      vectorMapModel: "mock-embed",
+      queryText: "艾莉丝的剑",
+      queryEmbedding: { model: "mock-embed", vector: unitVec(1, 0) },
+      limit: 20,
+    });
+    expect(glueRes.hits.map((h) => h.entry.id)).toEqual(["g_00"]);
+  });
+
+  it("breaks exact score ties using deterministic code-point order rather than localeCompare", () => {
+    const book = makeBook([
+      makeEntry({ id: "a_item", name: "alpha", content: "sharedterm" }),
+      makeEntry({ id: "B_item", name: "alpha", content: "sharedterm" }),
+    ]);
+
+    const res = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "sharedterm",
+      queryEmbedding: null,
+    });
+
+    // ASCII 'B' (66) precedes 'a' (97) in code-point order (reversed under en-US localeCompare).
+    expect(res.hits.map((h) => h.entry.id)).toEqual(["B_item", "a_item"]);
+  });
 });

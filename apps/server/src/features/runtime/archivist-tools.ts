@@ -849,8 +849,9 @@ export function createArchivistTools(
               text: formatLorebookRerankDocument({
                 title: item.title,
                 aliases: item.keys,
-                summary: item.snippet120,
+                summary: item.kwicSnippet ? item.snippet120 : "",
                 kwicSnippet: item.kwicSnippet,
+                fallbackContent: item.content,
               }),
             })),
             topN: limit,

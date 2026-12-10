@@ -324,6 +324,24 @@ describe("reranker client contract & fail-open behavior", () => {
     expect(docText).toContain("汐岚");
     expect(docText).toContain("手持淡紫蓝大剑");
 
+    const fallbackDoc = formatLorebookRerankDocument({
+      title: "王都",
+      summary: "北方旧帝国首都。",
+      kwicSnippet: "",
+      fallbackContent: `坐落于群山之间的古老城邦。\n  ${"石塔与钟楼 ".repeat(120)}`,
+    });
+    expect(fallbackDoc).toContain("北方旧帝国首都。");
+    expect(fallbackDoc).toContain("坐落于群山之间的古老城邦。");
+    expect(Array.from(fallbackDoc).length).toBeLessThanOrEqual(500);
+
+    const noDupFallback = formatLorebookRerankDocument({
+      title: "王都",
+      summary: "同一段短摘要。",
+      kwicSnippet: "",
+      fallbackContent: "  同一段短摘要。 ",
+    });
+    expect(noDupFallback).toBe("王都 — 同一段短摘要。");
+
     const fauxRes = await rerankCandidates({
       query: "淡紫蓝大剑",
       candidates: [

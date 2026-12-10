@@ -29,9 +29,15 @@ const FIELD_B_SUMMARY = 0.55;
 const FIELD_B_CONTENT = 0.75;
 
 const MULTI_CHAR_WORD_WEIGHT = 1.0;
+const COVERED_CJK_WORD_WEIGHT = 0.6;
+const COVERED_CJK_BIGRAM_BUDGET = 0.4;
+const CROSS_WORD_CJK_BIGRAM_WEIGHT = 0.35;
 const EXACT_SINGLE_CJK_WEIGHT = 1.0;
 const INNER_SINGLE_CJK_WEIGHT = 0.4;
 const CJK_BIGRAM_WEIGHT = 0.85;
+const MIN_CORPUS_FOR_BIGRAM_DF_GATE = 15;
+const MAX_STRONG_BIGRAM_DF_RATIO = 0.2;
+const MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO = 0.8;
 const MUST_INCLUDE_KWIC_BOOST = 2.0;
 const KWIC_BOUNDARY_SLACK = 12;
 const MAX_KWIC_OUTPUT_CHARS = 158;
@@ -138,6 +144,30 @@ function normalizeText(text: string): string {
   return text.normalize("NFKC").toLowerCase();
 }
 
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Checks whether either code point of a `b:` bigram appears as a standalone single-char
+ * `w:` segment in more than `MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO` of documents (e.g.
+ * grammatical glue particles like "的"/"了"/"在"), reusing the compiled `df` table.
+ */
+function hasHighDfBigramEndpoint(
+  bigramKey: string,
+  df: ReadonlyMap<string, number>,
+  docCount: number,
+): boolean {
+  const chars = Array.from(bigramKey.slice(2));
+  if (chars.length !== 2) {
+    return false;
+  }
+  return (
+    (df.get(`w:${chars[0]!}`) ?? 0) / docCount > MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO ||
+    (df.get(`w:${chars[1]!}`) ?? 0) / docCount > MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO
+  );
+}
+
 function addDocumentFieldTokens(
   rawText: string,
   includeCjkSubgrams: boolean,
@@ -212,6 +242,11 @@ export function tokenizeQueryForBm25f(
       setMaxWeight(`w:${clause}`, EXACT_SINGLE_CJK_WEIGHT, true);
       continue;
     }
+    const multiCharCjkSpans: Array<{
+      readonly start: number;
+      readonly end: number;
+      readonly segLen: number;
+    }> = [];
     for (const part of zhWordSegmenter.segment(clause)) {
       if (!part.isWordLike) {
         continue;
@@ -223,19 +258,50 @@ export function tokenizeQueryForBm25f(
       }
       const segLen = isCjk ? Array.from(seg).length : seg.length;
       const isInnerSingle = isCjk && segLen === 1;
-      setMaxWeight(
-        `w:${seg}`,
-        isInnerSingle ? INNER_SINGLE_CJK_WEIGHT : MULTI_CHAR_WORD_WEIGHT,
-        !isInnerSingle,
-      );
+      let wordWeight = isInnerSingle ? INNER_SINGLE_CJK_WEIGHT : MULTI_CHAR_WORD_WEIGHT;
+      if (isCjk && segLen >= 2) {
+        multiCharCjkSpans.push({
+          start: part.index,
+          end: part.index + seg.length,
+          segLen,
+        });
+        if (includeCjkSubgrams) {
+          wordWeight = COVERED_CJK_WORD_WEIGHT;
+        }
+      }
+      setMaxWeight(`w:${seg}`, wordWeight, !isInnerSingle);
     }
     if (includeCjkSubgrams) {
       CJK_RUN_RE.lastIndex = 0;
       let match = CJK_RUN_RE.exec(clause);
       while (match !== null) {
         const chars = Array.from(match[0]);
+        let offset = match.index;
+        const charStarts: number[] = [];
+        for (const ch of chars) {
+          charStarts.push(offset);
+          offset += ch.length;
+        }
+        const findSpan = (pos: number) =>
+          multiCharCjkSpans.find((span) => pos >= span.start && pos < span.end);
         for (let i = 0; i < chars.length - 1; i += 1) {
-          setMaxWeight(`b:${chars[i]!}${chars[i + 1]!}`, CJK_BIGRAM_WEIGHT, true);
+          const leftSpan = findSpan(charStarts[i]!);
+          const rightSpan = findSpan(charStarts[i + 1]!);
+          if (leftSpan && leftSpan === rightSpan) {
+            setMaxWeight(
+              `b:${chars[i]!}${chars[i + 1]!}`,
+              COVERED_CJK_BIGRAM_BUDGET / (leftSpan.segLen - 1),
+              true,
+            );
+          } else if (leftSpan && rightSpan) {
+            setMaxWeight(
+              `b:${chars[i]!}${chars[i + 1]!}`,
+              CROSS_WORD_CJK_BIGRAM_WEIGHT,
+              false,
+            );
+          } else {
+            setMaxWeight(`b:${chars[i]!}${chars[i + 1]!}`, CJK_BIGRAM_WEIGHT, true);
+          }
         }
         match = CJK_RUN_RE.exec(clause);
       }
@@ -321,7 +387,7 @@ function computeSnapshotKey(
   hash.update(includeCjkSubgrams ? "sub:1\n" : "sub:0\n");
   const sortedBooks = books
     .filter((b) => b.enabled)
-    .toSorted((a, b) => a.id.localeCompare(b.id));
+    .toSorted((a, b) => compareCodePoints(a.id, b.id));
   for (const book of sortedBooks) {
     hash.update(
       `B:${book.id}:${String(book.version)}:${String(book.updatedAtMs)}\n`,
@@ -577,8 +643,14 @@ function computeBm25fScores(
 
     const termFactor = token.weight * idf;
     const isSubgram = token.key.startsWith("b:");
+    const canTriggerStandalone =
+      token.canTriggerStandalone &&
+      (!isSubgram ||
+        n < MIN_CORPUS_FOR_BIGRAM_DF_GATE ||
+        (docFreq / n <= MAX_STRONG_BIGRAM_DF_RATIO &&
+          !hasHighDfBigramEndpoint(token.key, snapshot.df, n)));
     for (const [docIdx, tfHat] of pseudoTf) {
-      if (token.canTriggerStandalone) {
+      if (canTriggerStandalone) {
         strongDocIds.add(docIdx);
       }
       if (isSubgram) {
@@ -1015,7 +1087,8 @@ export function retrieveLorebooksBm25f(
   ): number =>
     b[1] !== a[1]
       ? b[1] - a[1]
-      : snapshot.docs[a[0]]!.entry.id.localeCompare(
+      : compareCodePoints(
+          snapshot.docs[a[0]]!.entry.id,
           snapshot.docs[b[0]]!.entry.id,
         );
 
@@ -1110,7 +1183,10 @@ export function retrieveLorebooksBm25f(
     if (cosB !== cosA) {
       return cosB - cosA;
     }
-    return snapshot.docs[a]!.entry.id.localeCompare(snapshot.docs[b]!.entry.id);
+    return compareCodePoints(
+      snapshot.docs[a]!.entry.id,
+      snapshot.docs[b]!.entry.id,
+    );
   });
 
   const hits: Bm25fLoreSearchHit[] = [];
