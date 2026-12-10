@@ -5,10 +5,13 @@ import {
   type EmbeddingResult,
   type ResolvedSlotProvider,
   bufferToFloat32,
-  cosineSimilarity,
   requestEmbedding,
 } from "../memory/embeddings.ts";
-import { buildFtsTrigramQuery } from "../memory/retrieval.ts";
+import {
+  DEFAULT_CANDIDATE_POOL_PER_CHANNEL,
+  type MustIncludeStatus,
+  retrieveLorebooksBm25f,
+} from "./bm25f-retriever.ts";
 import { expandMacros } from "../prompts/macros.ts";
 import {
   LORE_SEPARATOR_OVERHEAD_TOKENS,
@@ -37,26 +40,8 @@ export const HYBRID_LORE_MAX_TOKENS_CAP = 1_600;
 export const HYBRID_LORE_BUDGET_RATIO = 0.08;
 
 const SHORT_QUERY_MAX_CHARS = 4;
-const RRF_K = 60;
-const SUBSTRING_RRF_WEIGHT = 0.85;
-const FTS_CANDIDATE_LIMIT = 40;
-const FTS_PREFILTER_MAX_LIMIT = 240;
-const SQL_IN_CHUNK_SIZE = 500;
 const CONTEXT_QUERY_MAX_CHARS = 120;
-const MAX_SUBSTRING_TERMS = 24;
-const UBIQUITOUS_MIN_CORPUS = 6;
-const UBIQUITOUS_DF_RATIO = 0.5;
 const STRIP_PUNCT_RE = /[\p{P}\p{S}\s]+/gu;
-const ASCII_TERM_RE = /[a-z0-9]{2,}/g;
-const CJK_RUN_RE =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2,}/gu;
-
-const STOPWORD_BIGRAMS = new Set([
-  "我们", "你们", "他们", "她们", "它们", "什么", "怎么", "为什", "这个",
-  "那个", "这里", "那里", "可以", "不是", "没有", "已经", "一下", "一个", "知道",
-  "觉得", "现在", "刚才", "时候", "因为", "所以", "如果", "但是", "还是", "或者",
-  "自己", "就是", "真是", "好像", "应该", "今天", "昨晚", "今晚", "有点", "哈哈",
-]);
 
 export type LoreHybridMatchSource = "vector" | "fts" | "substring";
 export type LoreHybridLexicalMode = "hybrid" | "rerank_only";
@@ -80,6 +65,7 @@ export interface HybridLoreSearchOptions {
   readonly books: readonly LorebookDto[];
   readonly queryText: string;
   readonly contextQueryText?: string;
+  readonly mustInclude?: readonly string[];
   readonly mode?: "turn" | "swipe" | "continue" | "impersonate";
   readonly excludeIds?: ReadonlySet<string> | readonly string[];
   readonly mutedIds?: ReadonlySet<string> | readonly string[];
@@ -116,6 +102,7 @@ export interface HybridLoreSearchHit {
   readonly cosineSimilarity: number | null;
   readonly matchedBy: readonly LoreHybridMatchSource[];
   readonly tokens: number;
+  readonly kwicSnippet?: string;
 }
 
 export interface HybridLoreSearchResult {
@@ -123,6 +110,8 @@ export interface HybridLoreSearchResult {
   readonly vectorHitCount: number;
   readonly topCosine: number | null;
   readonly degradedReason: LoreHybridDegradedReason;
+  readonly mustIncludeTerms?: readonly string[];
+  readonly mustIncludeStatus?: MustIncludeStatus;
 }
 
 interface CandidateEntry {
@@ -162,56 +151,6 @@ export function shouldSkipRemoteLoreEmbedding(
   }
   const stripped = queryText.normalize("NFKC").replace(STRIP_PUNCT_RE, "");
   return Array.from(stripped).length <= SHORT_QUERY_MAX_CHARS;
-}
-
-function scoreExactSubstringCandidates(
-  queryText: string,
-  candidates: readonly CandidateEntry[],
-): Map<string, number> {
-  const normalized = queryText.normalize("NFKC").toLowerCase();
-  const terms: string[] = [];
-  const seen = new Set<string>();
-  const pushTerm = (term: string): void => {
-    if (terms.length >= MAX_SUBSTRING_TERMS || seen.has(term) || STOPWORD_BIGRAMS.has(term)) {
-      return;
-    }
-    seen.add(term);
-    terms.push(term);
-  };
-  for (const word of normalized.match(ASCII_TERM_RE) ?? []) {
-    pushTerm(word);
-  }
-  for (const run of normalized.match(CJK_RUN_RE) ?? []) {
-    const chars = Array.from(run);
-    for (let i = 0; i < chars.length - 1; i += 1) {
-      pushTerm(`${chars[i]!}${chars[i + 1]!}`);
-    }
-  }
-  const scores = new Map<string, number>();
-  if (terms.length === 0) {
-    return scores;
-  }
-  const maxDf =
-    candidates.length >= UBIQUITOUS_MIN_CORPUS
-      ? Math.floor(candidates.length * UBIQUITOUS_DF_RATIO)
-      : candidates.length;
-  for (const term of terms) {
-    const matches: Array<{ readonly id: string; readonly weight: number }> = [];
-    for (const c of candidates) {
-      let weight = 0;
-      if (c.normTitle.includes(term)) weight = Math.max(weight, 4.0);
-      if (c.normKeys.some((k) => k.includes(term))) weight = Math.max(weight, 3.5);
-      if (c.normSecondaryKeys.some((k) => k.includes(term))) weight = Math.max(weight, 2.0);
-      if (weight === 0 && c.normBody.includes(term)) weight = 1.0;
-      if (weight > 0) matches.push({ id: c.entry.id, weight });
-    }
-    if (matches.length > 0 && matches.length <= maxDf) {
-      for (const m of matches) {
-        scores.set(m.id, (scores.get(m.id) ?? 0) + m.weight);
-      }
-    }
-  }
-  return scores;
 }
 
 function estimateEntryTokens(
@@ -354,10 +293,7 @@ export async function hybridSearchLorebooks(
 
   const minCosine = options.minCosine ?? DEFAULT_LORE_MIN_COSINE;
   const lexicalMode = options.lexicalMode ?? "hybrid";
-  const vecRanks = new Map<string, number>();
-  const vecScores = new Map<string, number>();
-  let topCosine: number | null = null;
-
+  const vectorMap = new Map<string, Float32Array>();
   if (
     queryEmbedding !== null &&
     activeModel !== null &&
@@ -369,191 +305,86 @@ export async function hybridSearchLorebooks(
       queryEmbedding.model,
       queryEmbedding.dim,
     );
-    const passing: Array<{ readonly id: string; readonly sim: number }> = [];
     for (const row of rows) {
       if (!candidateMap.has(row.entry_id)) {
         continue;
       }
       const vec = bufferToFloat32(row.embedding_blob);
-      if (!vec || vec.length !== queryEmbedding.dim) {
-        continue;
-      }
-      const sim = cosineSimilarity(queryEmbedding.vector, vec);
-      if (Number.isFinite(sim)) {
-        if (topCosine === null || sim > topCosine) {
-          topCosine = sim;
-        }
-        if (sim >= minCosine) {
-          passing.push({ id: row.entry_id, sim });
-        }
-      }
-    }
-    passing.sort((a, b) => b.sim - a.sim || a.id.localeCompare(b.id));
-    for (let i = 0; i < passing.length; i += 1) {
-      const item = passing[i]!;
-      vecRanks.set(item.id, i);
-      vecScores.set(item.id, item.sim);
-    }
-  }
-
-  if (lexicalMode === "rerank_only" && vecRanks.size === 0) {
-    return { hits: [], vectorHitCount: 0, topCosine, degradedReason };
-  }
-
-  const ftsRanks = new Map<string, number>();
-  const ftsQuery = buildFtsTrigramQuery(
-    options.queryText,
-    lexicalMode === "rerank_only" ? undefined : options.contextQueryText,
-  );
-  if (ftsQuery) {
-    const sqlLimit = Math.min(
-      FTS_PREFILTER_MAX_LIMIT,
-      Math.max(FTS_CANDIDATE_LIMIT, candidateMap.size * 4),
-    );
-    const scoredFts: Array<{ readonly entry_id: string; readonly bm25: number }> = [];
-    for (let offset = 0; offset < eligibleBookIds.length; offset += SQL_IN_CHUNK_SIZE) {
-      const chunk = eligibleBookIds.slice(offset, offset + SQL_IN_CHUNK_SIZE);
-      try {
-        const placeholders = chunk.map(() => "?").join(", ");
-        const rows = deps.db
-          .prepare(
-            `SELECT entry_id, bm25(lorebook_entries_fts, 3.0, 2.5, 1.0) AS rank_score
-             FROM lorebook_entries_fts
-             WHERE lorebook_entries_fts MATCH ?
-               AND lorebook_id IN (${placeholders})
-             ORDER BY rank_score ASC
-             LIMIT ?`,
-          )
-          .all(ftsQuery, ...chunk, sqlLimit) as Array<{
-            entry_id: string;
-            rank_score: number;
-          }>;
-        for (const row of rows) {
-          if (candidateMap.has(row.entry_id)) {
-            scoredFts.push({ entry_id: row.entry_id, bm25: row.rank_score });
-          }
-        }
-      } catch {
-        // Malformed or overly complex trigram expressions degrade silently to sibling channels.
-      }
-    }
-    scoredFts.sort((a, b) => a.bm25 - b.bm25 || a.entry_id.localeCompare(b.entry_id));
-    let rank = 0;
-    for (const row of scoredFts) {
-      if (ftsRanks.has(row.entry_id)) {
-        continue;
-      }
-      ftsRanks.set(row.entry_id, rank);
-      rank += 1;
-      if (rank >= FTS_CANDIDATE_LIMIT) {
-        break;
+      if (vec && vec.length === queryEmbedding.dim) {
+        vectorMap.set(row.entry_id, vec);
       }
     }
   }
-
-  const subRanks = new Map<string, number>();
-  const subScores = scoreExactSubstringCandidates(options.queryText, candidates);
-  if (subScores.size > 0) {
-    const orderedSub = Array.from(subScores.entries()).sort((a, b) => {
-      if (b[1] !== a[1]) return b[1] - a[1];
-      const ca = candidateMap.get(a[0])!;
-      const cb = candidateMap.get(b[0])!;
-      return (
-        cb.entry.insertionOrder - ca.entry.insertionOrder ||
-        a[0].localeCompare(b[0])
-      );
-    });
-    for (let i = 0; i < orderedSub.length; i += 1) {
-      subRanks.set(orderedSub[i]![0], i);
-    }
-  }
-
-  const unionIds =
-    lexicalMode === "rerank_only"
-      ? new Set<string>(vecRanks.keys())
-      : new Set<string>([
-          ...vecRanks.keys(),
-          ...ftsRanks.keys(),
-          ...subRanks.keys(),
-        ]);
-  const ranked: Array<{
-    readonly candidate: CandidateEntry;
-    readonly score: number;
-    readonly cosine: number | null;
-    readonly matchedBy: LoreHybridMatchSource[];
-  }> = [];
-
-  for (const id of unionIds) {
-    const candidate = candidateMap.get(id);
-    if (!candidate) {
-      continue;
-    }
-    const matchedBy: LoreHybridMatchSource[] = [];
-    let score = 0;
-    const vRank = vecRanks.get(id);
-    if (vRank !== undefined) {
-      score += 1 / (RRF_K + vRank + 1);
-      matchedBy.push("vector");
-    }
-    const fRank = ftsRanks.get(id);
-    if (fRank !== undefined) {
-      score += 1 / (RRF_K + fRank + 1);
-      matchedBy.push("fts");
-    }
-    const sRank = subRanks.get(id);
-    if (sRank !== undefined) {
-      score += SUBSTRING_RRF_WEIGHT / (RRF_K + sRank + 1);
-      matchedBy.push("substring");
-    }
-    ranked.push({
-      candidate,
-      score,
-      cosine: vecScores.get(id) ?? null,
-      matchedBy,
-    });
-  }
-
-  ranked.sort(
-    (a, b) =>
-      b.score - a.score ||
-      (b.cosine ?? -1) - (a.cosine ?? -1) ||
-      b.candidate.entry.insertionOrder - a.candidate.entry.insertionOrder ||
-      a.candidate.entry.id.localeCompare(b.candidate.entry.id),
-  );
 
   const maxItems = Math.max(
     0,
     Math.floor(options.maxItems ?? HYBRID_LORE_MAX_ITEMS),
   );
+  const retrieval = retrieveLorebooksBm25f({
+    books: options.books,
+    vectorMap,
+    ...(activeModel !== null ? { vectorMapModel: activeModel } : {}),
+    queryText: options.queryText,
+    queryEmbedding:
+      queryEmbedding !== null &&
+      activeModel !== null &&
+      queryEmbedding.model === activeModel
+        ? { model: queryEmbedding.model, vector: queryEmbedding.vector }
+        : null,
+    mustInclude: options.mustInclude,
+    excludeIds: excludeSet,
+    mutedIds: mutedSet,
+    limit: Math.max(DEFAULT_CANDIDATE_POOL_PER_CHANNEL, maxItems),
+    minVectorOnlyCosine: minCosine,
+    lexicalMode,
+  });
+
   const maxTokens = options.maxTokens;
   const hits: HybridLoreSearchHit[] = [];
   let usedTokens = 0;
 
-  for (const item of ranked) {
+  for (const item of retrieval.hits) {
     if (hits.length >= maxItems) {
       break;
     }
-    const tokens = estimateEntryTokens(item.candidate.entry, options);
+    const tokens = estimateEntryTokens(item.entry, options);
     if (maxTokens !== undefined && usedTokens + tokens > maxTokens) {
       continue;
     }
     usedTokens += tokens;
+    const matchedBy: LoreHybridMatchSource[] = [];
+    if (item.cosine !== null && (lexicalMode === "rerank_only" || item.cosine >= minCosine)) {
+      matchedBy.push("vector");
+    }
+    if (item.matchedWord) {
+      matchedBy.push("fts");
+    }
+    if (item.matchedSubgram) {
+      matchedBy.push("substring");
+    }
     hits.push({
-      id: item.candidate.entry.id,
-      lorebookId: item.candidate.book.id,
-      bookName: item.candidate.book.name,
-      entry: item.candidate.entry,
+      id: item.entry.id,
+      lorebookId: item.lorebookId,
+      bookName: item.book.name,
+      entry: item.entry,
       score: item.score,
       cosineSimilarity: item.cosine,
-      matchedBy: item.matchedBy,
+      matchedBy,
       tokens,
+      ...(item.kwicSnippet.length > 0 ? { kwicSnippet: item.kwicSnippet } : {}),
     });
   }
 
   return {
     hits,
-    vectorHitCount: vecRanks.size,
-    topCosine,
+    vectorHitCount: retrieval.vectorHitCount,
+    topCosine: retrieval.topCosine,
     degradedReason,
+    ...(retrieval.mustIncludeTerms.length > 0
+      ? { mustIncludeTerms: retrieval.mustIncludeTerms }
+      : {}),
+    ...(retrieval.mustIncludeStatus !== "none"
+      ? { mustIncludeStatus: retrieval.mustIncludeStatus }
+      : {}),
   };
 }

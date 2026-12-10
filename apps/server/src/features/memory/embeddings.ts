@@ -28,11 +28,50 @@ export interface EmbeddingResult {
 
 export type EmbeddingTaskType = "RETRIEVAL_QUERY" | "RETRIEVAL_DOCUMENT";
 
+export const DEFAULT_QUERY_EMBED_INSTRUCTION =
+  "Given a search query about characters, lore, locations, items, or plot rules, retrieve the most relevant encyclopedia entries.";
+
+const OPENAI_PREFIX_INSTRUCTION_MODEL_RE = /(?:^|\/)qwen3-(?:vl-)?embedding-/i;
+const EXISTING_INSTRUCT_PREFIX_RE = /^\s*Instruct\s*:/i;
+
+/**
+ * Wraps OpenAI-compatible embedding inputs with `Instruct: ...\nQuery: ...` only
+ * for `RETRIEVAL_QUERY` calls targeting known prefix-instruction text models
+ * (or when an explicit override instruction is provided). Document embeddings
+ * are always returned verbatim.
+ */
+export function formatOpenAiEmbeddingInput(
+  text: string,
+  modelId: string,
+  taskType: EmbeddingTaskType,
+  queryInstructionOverride?: string,
+): string {
+  if (taskType !== "RETRIEVAL_QUERY") {
+    return text;
+  }
+  if (EXISTING_INSTRUCT_PREFIX_RE.test(text)) {
+    return text;
+  }
+  const override = queryInstructionOverride?.trim();
+  const instruction =
+    override && override.length > 0
+      ? override
+      : OPENAI_PREFIX_INSTRUCTION_MODEL_RE.test(modelId.trim())
+        ? DEFAULT_QUERY_EMBED_INSTRUCTION
+        : "";
+  if (instruction.length === 0) {
+    return text;
+  }
+  return `Instruct: ${instruction}\nQuery: ${text}`;
+}
+
 export interface RequestEmbeddingDeps {
   readonly fetchImpl?: FetchImpl;
   readonly lookupFn?: LookupFn;
   readonly signal?: AbortSignal;
   readonly taskType?: EmbeddingTaskType;
+  /** Optional explicit query instruction override for OpenAI-compatible `RETRIEVAL_QUERY` calls. */
+  readonly queryInstruction?: string;
   /** Per-request deadline in ms (default `10_000`); decoupled from caller's outer budget. */
   readonly timeoutMs?: number;
   /** Invoked once when the local `timeoutMs` fires while `signal` is not aborted. */
@@ -617,11 +656,18 @@ export async function requestEmbedding(
     headers["Authorization"] = `Bearer ${apiKey}`;
   }
 
+  const openAiTaskType: EmbeddingTaskType = deps?.taskType ?? "RETRIEVAL_DOCUMENT";
+  const openAiInput = formatOpenAiEmbeddingInput(
+    trimmed,
+    rawModel,
+    openAiTaskType,
+    deps?.queryInstruction,
+  );
   const json = await fetchJsonWithAbortTimeout(`${cleanBase}/embeddings`, {
     headers,
     body: JSON.stringify({
       model: rawModel,
-      input: trimmed,
+      input: openAiInput,
     }),
     timeoutMs,
     signal: deps?.signal,
@@ -863,7 +909,14 @@ export async function requestEmbeddingsBatch(
         })
       : JSON.stringify({
           model: normalizedModel,
-          input: nonEmptyEntries.map((entry) => entry.text),
+          input: nonEmptyEntries.map((entry) =>
+            formatOpenAiEmbeddingInput(
+              entry.text,
+              normalizedModel,
+              taskType,
+              deps?.queryInstruction,
+            ),
+          ),
         });
 
   let attempts = 0;

@@ -30,18 +30,24 @@ import type {
 import type { SqliteDb } from "../../db/database.ts";
 import type { FetchImpl, LookupFn } from "../../lib/outbound.ts";
 import {
+  buildKwicSnippet,
+  retrieveLorebooksBm25f,
+} from "../lorebooks/bm25f-retriever.ts";
+import {
   type EnrichedLoreIndexFile,
-  DEFAULT_ENRICHED_MIN_COSINE,
   buildLoreEntryRefMap,
   findLowCompressionAutoBookIds,
   formatStaticEnrichedCatalog,
   hasMatchingEnrichedEntries,
-  searchEnrichedLorebookIndex,
 } from "../lorebooks/enriched-index.ts";
-import { loadEnrichedLoreIndexFromDb } from "../lorebooks/enriched-store.ts";
+import {
+  loadEnrichedLoreIndexFromDb,
+  loadEnrichedLoreVectorsFromDb,
+} from "../lorebooks/enriched-store.ts";
 import {
   MAX_LOREBOOK_ENTRY_TOKENS,
   expandLorebookEntryDetail,
+  truncateCodePoints,
 } from "../lorebooks/search.ts";
 import { listLorebooks } from "../lorebooks/service.ts";
 import { type EmbeddingResult, requestEmbedding } from "../memory/embeddings.ts";
@@ -60,8 +66,11 @@ import { getSessionStaticLoreLock } from "../sessions/service.ts";
 import {
   type ArchivistToolDetails,
   type ArchivistToolResultWithStructured,
+  DEFAULT_SEARCH_LIMIT,
+  MAX_SECONDARY_SCOPE_LIMIT,
   type OutOfWindowTurnRecord,
   createArchivistTools,
+  formatMustIncludeRelaxedNotice,
 } from "./archivist-tools.ts";
 
 export const ACTIVE_TOOL_EMBED_TIMEOUT_MS = 4_000;
@@ -137,7 +146,7 @@ export function buildStaticRetrievalInstruction(args: {
         "<lorebook_manifest>",
         manifestText,
         "</lorebook_manifest>",
-        "检索时请用空格分隔多个关键词（如 search_archive(query=\"关键词1 关键词2\")），获取候选后再对需要的条目调用 read_entry 读取全文。",
+        "检索时请用空格分隔多个关键词（如 search_archive(query=\"关键词1 关键词2\")）；若需多条件精确交集，可附加 mustInclude=[\"条件1\", \"条件2\"]。获取候选后再对需要的条目调用 read_entry 读取正文（超长截断时可传 charOffset 续读）。",
       );
     } else {
       lines.push(
@@ -156,6 +165,11 @@ export interface MainActorToolContext {
   readonly enrichedIndex?: EnrichedLoreIndexFile;
   /** Lazily loads enriched entries including float32 blobs only when `search_archive` executes. */
   readonly loadEnrichedIndexForSearch?: () => EnrichedLoreIndexFile;
+  /** Lazily loads zero-copy `Float32Array` embeddings matched to `(model, dim)` when `search_archive` executes. */
+  readonly loadEnrichedVectorsForSearch?: (
+    model: string,
+    dim: number,
+  ) => ReadonlyMap<string, Float32Array>;
   readonly memoryDeps: MemoryServiceDeps;
   readonly ancestryNodeIds: readonly string[];
   readonly outOfWindowTurns: readonly OutOfWindowTurnRecord[];
@@ -198,7 +212,20 @@ function formatFullReadEntryText(
     }
     const entry = structured.entry;
     const displayId = codeByEntryId?.get(entry.id) ?? entry.id;
-    return `# ${entry.title} (${displayId})\n${entry.content}`;
+    const totalChars = entry.totalChars ?? Array.from(entry.content).length;
+    const sliceStart = entry.sliceStart ?? 0;
+    const sliceEnd = entry.sliceEnd ?? totalChars;
+    const header = `# ${entry.title} (${displayId})`;
+    if (sliceStart === 0 && !entry.truncated) {
+      return `${header}\n${entry.content}`;
+    }
+    const suffix =
+      entry.content.length === 0
+        ? `[正文提示：偏移 ${String(sliceStart)} 已超出条目末尾（共 ${String(totalChars)} 字）]`
+        : `[正文片段：第 ${String(sliceStart + 1)}–${String(sliceEnd)} 字 / 共 ${String(totalChars)} 字${entry.nextCharOffset !== null && entry.nextCharOffset !== undefined ? `；如需续读后文，请调用 read_entry(kind="lorebook", id="${displayId}", charOffset=${String(entry.nextCharOffset)})` : "（已至末尾）"}]`;
+    return entry.content.length === 0
+      ? `${header}\n${suffix}`
+      : `${header}\n${entry.content}\n\n${suffix}`;
   }
   return structured.turns
     .map((turn) => {
@@ -253,6 +280,7 @@ export function createMainActorRetrievalTools(
     { readonly embedding: EmbeddingResult | null; readonly timedOut: boolean }
   >();
   let cachedSearchIndex: EnrichedLoreIndexFile | undefined;
+  const cachedVectorsByKey = new Map<string, ReadonlyMap<string, Float32Array>>();
   const getSearchIndexWithEmbeddings = (): EnrichedLoreIndexFile => {
     if (!ctx.loadEnrichedIndexForSearch) {
       return ctx.enrichedIndex!;
@@ -261,6 +289,21 @@ export function createMainActorRetrievalTools(
       cachedSearchIndex = ctx.loadEnrichedIndexForSearch();
     }
     return cachedSearchIndex;
+  };
+  const getSearchVectors = (
+    model: string,
+    dim: number,
+  ): ReadonlyMap<string, Float32Array> | undefined => {
+    if (!ctx.loadEnrichedVectorsForSearch) {
+      return undefined;
+    }
+    const cacheKey = `${model}:${String(dim)}`;
+    let map = cachedVectorsByKey.get(cacheKey);
+    if (!map) {
+      map = ctx.loadEnrichedVectorsForSearch(model, dim);
+      cachedVectorsByKey.set(cacheKey, map);
+    }
+    return map;
   };
   const baseTools = createArchivistTools({
     sessionId: ctx.sessionId,
@@ -349,10 +392,12 @@ export function createMainActorRetrievalTools(
         readonly query?: string;
         readonly scope?: "all" | "lorebook" | "memory" | "past_turns";
         readonly limit?: number;
+        readonly mustInclude?: readonly string[];
       };
       const query = typeof prepared.query === "string" ? prepared.query : "";
       const scope = prepared.scope ?? "all";
-      const limit = prepared.limit ?? 4;
+      const limit = prepared.limit ?? DEFAULT_SEARCH_LIMIT;
+      const secondaryLimit = Math.min(limit, MAX_SECONDARY_SCOPE_LIMIT);
       const wantLore = scope === "all" || scope === "lorebook";
 
       if (!useEnrichedLore || !wantLore || !ctx.enrichedIndex || !query) {
@@ -409,24 +454,40 @@ export function createMainActorRetrievalTools(
             })
           : null;
 
+      const vectorMap =
+        queryVec !== null
+          ? getSearchVectors(queryVec.model, queryVec.vector.length)
+          : undefined;
       const searchIndex =
-        queryVec !== null ? getSearchIndexWithEmbeddings() : ctx.enrichedIndex;
-      const enrichedHits = searchEnrichedLorebookIndex(
-        ctx.books,
-        searchIndex,
-        query,
-        queryVec ? { model: queryVec.model, vector: queryVec.vector } : null,
-        {
-          excludeIds: ctx.alreadyInjectedLoreIds,
-          mutedIds: ctx.mutedLoreIds,
-          limit,
-          minCosine: DEFAULT_ENRICHED_MIN_COSINE,
-        },
-      );
+        queryVec !== null && vectorMap === undefined
+          ? getSearchIndexWithEmbeddings()
+          : ctx.enrichedIndex;
+      const retrieval = retrieveLorebooksBm25f({
+        books: ctx.books,
+        enrichedIndex: searchIndex,
+        ...(vectorMap !== undefined && queryVec !== null
+          ? { vectorMap, vectorMapModel: queryVec.model }
+          : {}),
+        queryText: query,
+        queryEmbedding: queryVec
+          ? { model: queryVec.model, vector: queryVec.vector }
+          : null,
+        mustInclude: prepared.mustInclude,
+        excludeIds: ctx.alreadyInjectedLoreIds,
+        mutedIds: ctx.mutedLoreIds,
+        limit,
+      });
 
       const loreRefs: RetrievedTraceRef[] = [];
       const loreLines: string[] = [];
-      for (const hit of enrichedHits) {
+      if (
+        retrieval.mustIncludeStatus === "relaxed" &&
+        retrieval.mustIncludeTerms.length > 0 &&
+        retrieval.hits.length > 0
+      ) {
+        loreLines.push(formatMustIncludeRelaxedNotice(retrieval.mustIncludeTerms));
+      }
+      for (const hit of retrieval.hits) {
         const book = bookById.get(hit.lorebookId);
         if (!book) {
           continue;
@@ -442,18 +503,29 @@ export function createMainActorRetrievalTools(
         const summary = cached?.summary || detail.snippet120;
         const aliases =
           cached && cached.aliases.length > 0
-            ? `（${cached.aliases.slice(0, 5).join(" / ")}）`
+            ? `（${cached.aliases.slice(0, 4).join(" / ")}）`
             : "";
+        const kwic =
+          hit.entry.content.includes("{{")
+            ? buildKwicSnippet(
+                detail.content,
+                retrieval.queryTermIdfs,
+                retrieval.mustIncludeTerms,
+              ) || hit.kwicSnippet
+            : hit.kwicSnippet;
         const shortCode = refMap.codeByEntryId.get(detail.id) ?? detail.id;
-        loreLines.push(
-          `- [lorebook] ${shortCode} | ${detail.title}${aliases} — ${summary}`,
-        );
+        const baseLine = `- [lorebook] ${shortCode} | ${detail.title}${aliases} — ${summary}`;
+        const formattedLine =
+          kwic.length > 0 && cached?.summary
+            ? truncateCodePoints(`${baseLine}｜片段：${kwic}`, 260)
+            : truncateCodePoints(baseLine, 260);
+        loreLines.push(formattedLine);
         loreRefs.push({
           kind: "lorebook",
           id: detail.id,
           lorebookId: detail.lorebookId,
           title: detail.title,
-          snippet: detail.snippet120,
+          snippet: kwic || detail.snippet120,
         });
       }
 
@@ -469,7 +541,7 @@ export function createMainActorRetrievalTools(
         try {
           restMemory = (await baseSearch.execute(
             memCallId,
-            { query, scope: "memory", limit },
+            { query, scope: "memory", limit: secondaryLimit },
             signal,
             onUpdate,
           )) as ArchivistToolResultWithStructured;
@@ -481,7 +553,7 @@ export function createMainActorRetrievalTools(
         scope === "all" && ctx.outOfWindowTurns.length > 0 && !signal?.aborted
           ? ((await baseSearch.execute(
               `${toolCallId}:turns`,
-              { query, scope: "past_turns", limit },
+              { query, scope: "past_turns", limit: secondaryLimit },
               signal,
               onUpdate,
             )) as ArchivistToolResultWithStructured)
@@ -1167,6 +1239,13 @@ export function createTurnRetrievalSession<TCompiled>(args: {
         args.db,
         ctx.books.filter((book) => book.enabled).map((book) => book.id),
         { includeEmbeddings: true },
+      ),
+    loadEnrichedVectorsForSearch: (model, dim) =>
+      loadEnrichedLoreVectorsFromDb(
+        args.db,
+        ctx.books.filter((book) => book.enabled).map((book) => book.id),
+        model,
+        dim,
       ),
     memoryDeps: args.memoryDeps,
     ancestryNodeIds,

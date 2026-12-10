@@ -17,9 +17,9 @@ import * as v from "valibot";
 import type { FetchImpl, LookupFn } from "../../lib/outbound.ts";
 import {
   type ResolvedSlotProvider,
-  cosineSimilarity,
   requestEmbeddingsBatch,
 } from "../memory/embeddings.ts";
+import { retrieveLorebooksBm25f } from "./bm25f-retriever.ts";
 import type { ProviderSecretRecord } from "../providers/service.ts";
 import { decodeStructuredJsonObject } from "../runtime/json-guard.ts";
 import {
@@ -27,7 +27,7 @@ import {
   type SingleTurnTextResult,
   completeSingleTurnText,
 } from "../runtime/pi-client.ts";
-import { scorePlainTextRelevance, truncateCodePoints } from "./search.ts";
+import { truncateCodePoints } from "./search.ts";
 
 export const DEFAULT_CATALOG_MAX_ENTRIES = 150;
 export const DEFAULT_ENRICHED_MIN_COSINE = 0.42;
@@ -846,92 +846,31 @@ export function searchEnrichedLorebookIndex(
     readonly mutedIds?: ReadonlySet<string>;
     readonly limit?: number;
     readonly minCosine?: number;
+    readonly mustInclude?: readonly string[];
+    readonly vectorMap?: ReadonlyMap<string, Float32Array>;
+    readonly vectorMapModel?: string;
   } = {},
 ): EnrichedLoreSearchHit[] {
-  const cleanQuery = queryText.trim();
-  if (cleanQuery.length === 0) {
-    return [];
-  }
-  const limit = Math.max(1, Math.floor(options.limit ?? 4));
-  const minCosine = options.minCosine ?? DEFAULT_ENRICHED_MIN_COSINE;
-  const lowerQuery = cleanQuery.normalize("NFKC").toLowerCase();
-  const hits: EnrichedLoreSearchHit[] = [];
-
-  for (const book of books) {
-    if (!book.enabled) {
-      continue;
-    }
-    for (const entry of book.entries) {
-      if (
-        !entry.enabled ||
-        entry.content.trim().length === 0 ||
-        options.mutedIds?.has(entry.id) ||
-        options.excludeIds?.has(entry.id)
-      ) {
-        continue;
-      }
-      const rec = index.entries[entry.id];
-      const title = rec?.title ?? (entry.name.trim() || entry.keys[0] || entry.id);
-      const aliases = rec?.aliases ?? entry.keys.filter((k) => !k.startsWith("/"));
-      const summary = rec?.summary ?? fallbackEntrySummary(entry);
-      const searchable = rec?.searchText ?? `${title}\n${aliases.join(" ")}\n${summary}`;
-
-      let aliasBonus = 0;
-      const lowerTitle = title.normalize("NFKC").toLowerCase();
-      if (
-        lowerTitle.length >= 2 &&
-        (lowerQuery.includes(lowerTitle) || lowerTitle.includes(lowerQuery))
-      ) {
-        aliasBonus = Math.max(aliasBonus, 1.0);
-      }
-      for (const alias of aliases) {
-        const lowerAlias = alias.normalize("NFKC").toLowerCase();
-        if (
-          lowerAlias.length >= 2 &&
-          (lowerQuery.includes(lowerAlias) || lowerAlias.includes(lowerQuery))
-        ) {
-          aliasBonus = Math.max(aliasBonus, 0.95);
-        }
-      }
-      const textRel = Math.min(1, scorePlainTextRelevance(searchable, cleanQuery));
-      const lexical = Math.max(aliasBonus, textRel * 0.75);
-
-      let cosine: number | null = null;
-      if (
-        queryEmbedding !== null &&
-        rec?.embedding &&
-        rec.embedding.model === queryEmbedding.model &&
-        rec.embedding.dim === queryEmbedding.vector.length
-      ) {
-        const sim = cosineSimilarity(
-          queryEmbedding.vector,
-          Float32Array.from(rec.embedding.vector),
-        );
-        if (Number.isFinite(sim)) {
-          cosine = sim;
-        }
-      }
-
-      const vectorScore = cosine !== null && cosine >= minCosine ? cosine : 0;
-      if (vectorScore <= 0 && lexical <= 0) {
-        continue;
-      }
-      const score = vectorScore * 0.65 + lexical * 0.6;
-      hits.push({
-        lorebookId: book.id,
-        entry,
-        score,
-        cosine,
-        lexical,
-      });
-    }
-  }
-
-  hits.sort((a, b) => {
-    if (b.score !== a.score) {
-      return b.score - a.score;
-    }
-    return a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0;
+  const result = retrieveLorebooksBm25f({
+    books,
+    enrichedIndex: index,
+    vectorMap: options.vectorMap,
+    vectorMapModel: options.vectorMapModel,
+    queryText,
+    queryEmbedding,
+    mustInclude: options.mustInclude,
+    excludeIds: options.excludeIds,
+    mutedIds: options.mutedIds,
+    limit: options.limit ?? 4,
+    ...(options.minCosine !== undefined
+      ? { minVectorOnlyCosine: options.minCosine }
+      : {}),
   });
-  return hits.slice(0, limit);
+  return result.hits.map((hit) => ({
+    lorebookId: hit.lorebookId,
+    entry: hit.entry,
+    score: hit.score,
+    cosine: hit.cosine,
+    lexical: hit.bm25Score,
+  }));
 }

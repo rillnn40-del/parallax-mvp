@@ -46,6 +46,7 @@ export interface LorebookIndexCatalog {
 export interface GetLorebookEntryOptions {
   readonly mutedIds?: ReadonlySet<string> | readonly string[];
   readonly maxEntryTokens?: number;
+  readonly charOffset?: number;
   readonly charName?: string;
   readonly userName?: string;
   readonly seedPrefix?: string;
@@ -62,6 +63,10 @@ export interface LorebookEntryDetail {
   readonly snippet120: string;
   readonly truncated: boolean;
   readonly tokens: number;
+  readonly totalChars?: number;
+  readonly sliceStart?: number;
+  readonly sliceEnd?: number;
+  readonly nextCharOffset?: number | null;
 }
 
 function toIdSet(
@@ -203,11 +208,33 @@ export function expandLorebookEntryDetail(
     userName,
     seed: `${seedPrefix}:lore:${entry.id}:body`,
   }).trim();
+  const bodyChars = Array.from(expandedBody);
+  const totalChars = bodyChars.length;
+  const rawOffset = options.charOffset ?? 0;
+  const sliceStart =
+    Number.isFinite(rawOffset) && rawOffset > 0
+      ? Math.min(totalChars, Math.floor(rawOffset))
+      : 0;
+  const remainingBody =
+    sliceStart === 0
+      ? expandedBody
+      : sliceStart >= totalChars
+        ? ""
+        : bodyChars.slice(sliceStart).join("");
   const fitted = truncateTextToTokenBudget(
-    expandedBody,
+    remainingBody,
     maxEntryTokens,
     calibrationFactor,
   );
+  const emittedBaseText =
+    fitted.truncated && fitted.text.endsWith("…")
+      ? fitted.text.slice(0, -1)
+      : fitted.text;
+  const emittedChars = Array.from(emittedBaseText).length;
+  const sliceEnd = fitted.truncated
+    ? Math.min(totalChars, sliceStart + Math.max(1, emittedChars))
+    : totalChars;
+  const nextCharOffset = fitted.truncated && sliceEnd < totalChars ? sliceEnd : null;
   const keys = selectCatalogKeys(
     entry.keys,
     charName,
@@ -227,6 +254,10 @@ export function expandLorebookEntryDetail(
     ),
     truncated: fitted.truncated,
     tokens: fitted.tokens,
+    totalChars,
+    sliceStart,
+    sliceEnd,
+    nextCharOffset,
   };
 }
 

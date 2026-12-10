@@ -1,0 +1,629 @@
+import type { LorebookDto, LorebookEntryDto } from "@parallax/shared";
+import { describe, expect, it } from "vitest";
+import { formatOpenAiEmbeddingInput } from "../memory/embeddings.ts";
+import {
+  type EnrichedLoreIndexFile,
+  searchEnrichedLorebookIndex,
+} from "./enriched-index.ts";
+import {
+  buildKwicSnippet,
+  retrieveLorebooksBm25f,
+  tokenizeQueryForBm25f,
+} from "./bm25f-retriever.ts";
+import {
+  type ArchivistToolResultWithStructured,
+  createArchivistTools,
+} from "../runtime/archivist-tools.ts";
+import { createMainActorRetrievalTools } from "../runtime/tool-retrieval.ts";
+import { closeDatabase, openDatabase } from "../../db/database.ts";
+import { runMigrations } from "../../db/migrations.ts";
+import { expandLorebookEntryDetail } from "./search.ts";
+
+function makeEntry(
+  overrides: Partial<LorebookEntryDto> & Pick<LorebookEntryDto, "id" | "name" | "content">,
+): LorebookEntryDto {
+  return {
+    lorebookId: overrides.lorebookId ?? "lbk_test",
+    uid: overrides.uid ?? "1",
+    keys: overrides.keys ?? [],
+    secondaryKeys: overrides.secondaryKeys ?? [],
+    enabled: overrides.enabled ?? true,
+    constant: overrides.constant ?? false,
+    selective: false,
+    selectiveLogic: 0,
+    useRegex: false,
+    caseSensitive: false,
+    preventRecursion: false,
+    excludeRecursion: false,
+    matchWholeWords: false,
+    insertionOrder: overrides.insertionOrder ?? 100,
+    position: "before_char",
+    depth: 4,
+    sticky: 0,
+    createdAtMs: 1_000,
+    updatedAtMs: 1_000,
+    ...overrides,
+  };
+}
+
+function makeBook(
+  entries: LorebookEntryDto[],
+  overrides: Partial<LorebookDto> = {},
+): LorebookDto {
+  return {
+    id: overrides.id ?? "lbk_test",
+    name: overrides.name ?? "潮汐档案",
+    description: "",
+    characterId: null,
+    sourceKind: "manual",
+    staticPrefixMode: "auto",
+    scanDepth: 4,
+    tokenBudget: 8192,
+    recursiveScanning: false,
+    enabled: overrides.enabled ?? true,
+    version: overrides.version ?? 1,
+    createdAtMs: 1_000,
+    updatedAtMs: overrides.updatedAtMs ?? 1_000,
+    entries,
+  };
+}
+
+function makeEnrichedIndex(
+  items: Array<{
+    readonly entryId: string;
+    readonly lorebookId?: string;
+    readonly title: string;
+    readonly aliases?: string[];
+    readonly summary: string;
+    readonly vector?: number[];
+    readonly model?: string;
+  }>,
+): EnrichedLoreIndexFile {
+  const entries: EnrichedLoreIndexFile["entries"] = {};
+  for (const item of items) {
+    entries[item.entryId] = {
+      entryId: item.entryId,
+      lorebookId: item.lorebookId ?? "lbk_test",
+      contentHash: `hash_${item.entryId}`,
+      title: item.title,
+      aliases: item.aliases ?? [],
+      summary: item.summary,
+      searchText: `${item.title}\n${(item.aliases ?? []).join(" ")}\n${item.summary}`,
+      indexModel: "mock-index",
+      updatedAtMs: 2_000,
+      ...(item.vector
+        ? {
+            embedding: {
+              model: item.model ?? "mock-embed",
+              dim: item.vector.length,
+              vector: item.vector,
+            },
+          }
+        : {}),
+    };
+  }
+  return { schemaVersion: 1, entries };
+}
+
+function unitVec(x: number, y: number, z = 0): Float32Array {
+  const norm = Math.hypot(x, y, z) || 1;
+  return Float32Array.from([x / norm, y / norm, z / norm]);
+}
+
+describe("bm25f-retriever core invariants", () => {
+  it("R1 & R2: ranks multi-attribute intersection above single broad-species alias hits", () => {
+    const entries = [
+      makeEntry({
+        id: "e_broad_alias",
+        name: "潮生",
+        keys: ["潮生", "深澜族"],
+        content: "深澜族年轻观测员，淡蓝短发，使用透明长伞。",
+      }),
+      makeEntry({
+        id: "e_target",
+        name: "汐岚",
+        keys: ["汐岚", "执政官"],
+        content: "深澜族技术执政官，淡蓝长发，武器是一柄淡紫蓝大剑，性格温和。",
+      }),
+      makeEntry({
+        id: "e_gs_silver",
+        name: "白礁",
+        keys: ["白礁"],
+        content: "深澜族巡猎者，银白长发，手持黑色大剑。",
+      }),
+      ...Array.from({ length: 8 }, (_, idx) =>
+        makeEntry({
+          id: `e_filler_${String(idx)}`,
+          name: `海民${String(idx)}`,
+          keys: [`海民${String(idx)}`],
+          content: "深澜族普通港务员，擅长声呐测绘与修补潜水服，没有配备重型武器。",
+        }),
+      ),
+    ];
+    const book = makeBook(entries);
+    const enriched = makeEnrichedIndex([
+      {
+        entryId: "e_broad_alias",
+        title: "潮生",
+        aliases: ["潮生", "深澜族", "长伞观测员"],
+        summary: "深澜族少年，淡蓝短发，持透明长伞。",
+      },
+      {
+        entryId: "e_target",
+        title: "汐岚",
+        aliases: ["汐岚", "技术执政官"],
+        summary: "深澜族技术执政官，淡蓝长发，持淡紫蓝大剑。",
+      },
+      {
+        entryId: "e_gs_silver",
+        title: "白礁",
+        aliases: ["白礁", "巡猎者"],
+        summary: "深澜族巡猎者，银白长发，持黑色大剑。",
+      },
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        entryId: `e_filler_${String(idx)}`,
+        title: `海民${String(idx)}`,
+        aliases: [`海民${String(idx)}`],
+        summary: "深澜族港务员，负责潜水服维护。",
+      })),
+    ]);
+
+    for (const strategy of ["rrf", "rsf", "dbsf"] as const) {
+      const result = retrieveLorebooksBm25f({
+        books: [book],
+        enrichedIndex: enriched,
+        queryText: "深澜族 大剑 蓝发",
+        queryEmbedding: null,
+        strategy,
+        limit: 5,
+      });
+      expect(result.hits[0]?.entry.id).toBe("e_target");
+      expect(result.hits.slice(0, 2).map((h) => h.entry.id)).toEqual([
+        "e_target",
+        "e_gs_silver",
+      ]);
+    }
+  });
+
+  it("R2: prevents stuffed group alias lists from outranking exact entity entry", () => {
+    const book = makeBook([
+      makeEntry({
+        id: "e_org",
+        name: "海渊卫队",
+        keys: ["海渊卫队"],
+        content: "深澜海域的远征战士组织，成员包括岚歌、白礁、霜帆等。",
+      }),
+      makeEntry({
+        id: "e_char",
+        name: "岚歌",
+        keys: ["岚歌"],
+        content: "海渊卫队成员，银发红瞳，独行剑士。",
+      }),
+      makeEntry({
+        id: "e_partial",
+        name: "阿岚羽",
+        keys: ["阿岚羽"],
+        content: "北境斥候，使用短弓。",
+      }),
+    ]);
+    const enriched = makeEnrichedIndex([
+      {
+        entryId: "e_org",
+        title: "海渊卫队",
+        aliases: ["海渊卫队", "远征队", "深渊卫", "岚歌", "白礁", "霜帆", "寒潮", "礁石"],
+        summary: "深澜改造战士组织。",
+      },
+      {
+        entryId: "e_char",
+        title: "岚歌",
+        aliases: ["岚歌"],
+        summary: "深澜剑士，持重剑。",
+      },
+      {
+        entryId: "e_partial",
+        title: "阿岚羽",
+        aliases: ["阿岚羽"],
+        summary: "北境斥候，持短弓。",
+      },
+    ]);
+
+    const res = retrieveLorebooksBm25f({
+      books: [book],
+      enrichedIndex: enriched,
+      queryText: "岚歌",
+      queryEmbedding: null,
+      limit: 3,
+    });
+    expect(res.hits[0]?.entry.id).toBe("e_char");
+  });
+
+  it("R3: avoids a hard 0.42 cosine drop cliff during hybrid fusion while gating zero-lexical noise", () => {
+    const book = makeBook([
+      makeEntry({
+        id: "e_exact",
+        name: "斯卡琳",
+        content: "远航护卫队长，使用重型断浪剑。",
+      }),
+      makeEntry({
+        id: "e_partial",
+        name: "阿斯卡洛",
+        content: "沙海情报官，擅长双匕首潜行。",
+      }),
+      makeEntry({
+        id: "e_noise",
+        name: "木工守则",
+        content: "船舱松木地板每季度需要上桐油防潮。",
+      }),
+      makeEntry({
+        id: "e_semantic",
+        name: "赤纹铸师",
+        content: "擅长高温冶金与打造兵器，爱拍怪兽短片。",
+      }),
+    ]);
+    const qVec = unitVec(1, 0);
+    // e_exact sits just below 0.42 (~0.41); e_partial sits just above (~0.43); e_noise sits far below (~0.10).
+    const enriched = makeEnrichedIndex([
+      {
+        entryId: "e_exact",
+        title: "斯卡琳",
+        aliases: ["斯卡琳"],
+        summary: "远航护卫队长。",
+        vector: Array.from(unitVec(0.41, Math.sqrt(1 - 0.41 * 0.41))),
+      },
+      {
+        entryId: "e_partial",
+        title: "阿斯卡洛",
+        aliases: ["阿斯卡洛"],
+        summary: "沙海情报官。",
+        vector: Array.from(unitVec(0.43, Math.sqrt(1 - 0.43 * 0.43))),
+      },
+      {
+        entryId: "e_noise",
+        title: "木工守则",
+        aliases: ["木工守则"],
+        summary: "船舱松木地板保养。",
+        vector: Array.from(unitVec(0.1, Math.sqrt(1 - 0.01))),
+      },
+      {
+        entryId: "e_semantic",
+        title: "赤纹铸师",
+        aliases: ["赤纹铸师"],
+        summary: "高温冶金锻造师。",
+        vector: Array.from(unitVec(0.82, Math.sqrt(1 - 0.82 * 0.82))),
+      },
+    ]);
+
+    for (const strategy of ["rrf", "rsf", "dbsf"] as const) {
+      const res = retrieveLorebooksBm25f({
+        books: [book],
+        enrichedIndex: enriched,
+        queryText: "斯卡琳",
+        queryEmbedding: { model: "mock-embed", vector: qVec },
+        strategy,
+        limit: 5,
+      });
+      expect(res.hits[0]?.entry.id).toBe("e_exact");
+      expect(res.hits.some((h) => h.entry.id === "e_noise")).toBe(false);
+    }
+
+    // Pure-noise query with zero lexical match and low cosines returns empty.
+    const empty = retrieveLorebooksBm25f({
+      books: [book],
+      enrichedIndex: enriched,
+      queryText: "量子超导晶格",
+      queryEmbedding: { model: "mock-embed", vector: unitVec(0, 0, 1) },
+      limit: 5,
+    });
+    expect(empty.hits).toHaveLength(0);
+  });
+
+  it("R4: preserves standalone single-character CJK names in query and alias indexing", () => {
+    const tokens = tokenizeQueryForBm25f("墨 画 渊");
+    expect(tokens.some((t) => t.key === "w:墨" && t.weight >= 1)).toBe(true);
+
+    const book = makeBook([
+      makeEntry({
+        id: "e_group",
+        name: "渊",
+        content: "古老巨兽本体，曾分化多位化身。",
+      }),
+      makeEntry({
+        id: "e_peer",
+        name: "执白",
+        content: "渊的化身之一，擅长围棋推演。",
+      }),
+      makeEntry({
+        id: "e_painter",
+        name: "墨",
+        content: "渊的第十一位化身，久居画卷之中的隐世画师。",
+      }),
+    ]);
+    const enriched = makeEnrichedIndex([
+      { entryId: "e_group", title: "渊", aliases: ["渊"], summary: "古老巨兽本体。" },
+      { entryId: "e_peer", title: "执白", aliases: ["执白", "渊"], summary: "擅围棋的化身。" },
+      { entryId: "e_painter", title: "墨", aliases: ["墨", "画师"], summary: "渊之化身，隐世画师，笔落成画。" },
+    ]);
+
+    const res = retrieveLorebooksBm25f({
+      books: [book],
+      enrichedIndex: enriched,
+      queryText: "墨 画 渊",
+      queryEmbedding: null,
+      limit: 3,
+    });
+    expect(res.hits[0]?.entry.id).toBe("e_painter");
+  });
+
+  it("R5: searches full entry body beyond 2400 chars and returns KWIC excerpt around the hit", () => {
+    const padding = "港口每日潮汐记录与例行货舱巡检平稳无事。".repeat(160);
+    expect(padding.length).toBeGreaterThan(2_800);
+    const deepText = `${padding}第三十七夜，塔主启动了星港认证密钥并封锁了北翼闸门。${padding}`;
+    const book = makeBook([
+      makeEntry({
+        id: "e_long",
+        name: "雾塔主",
+        content: deepText,
+      }),
+      makeEntry({
+        id: "e_short",
+        name: "北翼巡夜员",
+        content: "负责北翼闸门换班登记。",
+      }),
+    ]);
+    const enriched = makeEnrichedIndex([
+      { entryId: "e_long", title: "雾塔主", aliases: ["雾塔主"], summary: "负责灯塔维护的年长学者。" },
+      { entryId: "e_short", title: "北翼巡夜员", aliases: ["巡夜员"], summary: "港口普通守卫。" },
+    ]);
+
+    const res = retrieveLorebooksBm25f({
+      books: [book],
+      enrichedIndex: enriched,
+      queryText: "星港认证密钥",
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(res.hits[0]?.entry.id).toBe("e_long");
+    expect(res.hits[0]?.kwicSnippet).toContain("星港认证密钥");
+    expect(Array.from(res.hits[0]?.kwicSnippet ?? "").length).toBeLessThanOrEqual(160);
+  });
+
+  it("enforces mustInclude across the full eligible corpus, respects muted/excluded IDs, and falls back softly when empty", () => {
+    const book = makeBook([
+      makeEntry({ id: "e_both", name: "霜刃", content: "来自北港的工匠，藏有黑曜纹章。" }),
+      makeEntry({ id: "e_muted", name: "禁档霜刃", content: "来自北港的工匠，藏有黑曜纹章。" }),
+      makeEntry({ id: "e_only_a", name: "北港货商", content: "北港北港北港茶叶商人。" }),
+    ]);
+
+    const strict = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "北港",
+      mustInclude: ["北港", "黑曜纹章"],
+      mutedIds: new Set(["e_muted"]),
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(strict.mustIncludeStatus).toBe("matched");
+    expect(strict.hits.map((h) => h.entry.id)).toEqual(["e_both"]);
+
+    const relaxed = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "北港 商人",
+      mustInclude: ["北港", "不存在的圣物"],
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(relaxed.mustIncludeStatus).toBe("relaxed");
+    expect(relaxed.hits.length).toBeGreaterThan(0);
+    expect(relaxed.hits[0]?.entry.id).toBe("e_only_a");
+  });
+
+  it("delegates searchEnrichedLorebookIndex through the unified BM25F engine without clamping", () => {
+    const book = makeBook([
+      makeEntry({ id: "e_1", name: "赤轮", content: "粉发枢机，坐银色轮椅。" }),
+      makeEntry({ id: "e_2", name: "粉雾", content: "粉发学徒，持木杖。" }),
+      makeEntry({ id: "e_3", name: "粉砂", content: "粉发园丁，持花剪。" }),
+    ]);
+    const enriched = makeEnrichedIndex([
+      { entryId: "e_1", title: "赤轮", summary: "粉发枢机，坐轮椅。" },
+      { entryId: "e_2", title: "粉雾", summary: "粉发学徒，持木杖。" },
+      { entryId: "e_3", title: "粉砂", summary: "粉发园丁，持花剪。" },
+    ]);
+    const hits = searchEnrichedLorebookIndex([book], enriched, "轮椅 粉发", null, { limit: 3 });
+    expect(hits[0]?.entry.id).toBe("e_1");
+  });
+
+  it("buildKwicSnippet returns empty string when body has no lexical term hit", () => {
+    const snippet = buildKwicSnippet("今天海面风平浪静。", new Map([["w:星辰", 4.2]]));
+    expect(snippet).toBe("");
+  });
+});
+
+describe("query instruction formatting & read_entry charOffset slicing", () => {
+  it("R6: wraps OpenAI-compatible RETRIEVAL_QUERY only for prefix-instruction models or explicit overrides, idempotently", () => {
+    expect(
+      formatOpenAiEmbeddingInput("斯卡蒂", "Qwen/Qwen3-Embedding-8B", "RETRIEVAL_QUERY"),
+    ).toMatch(/^Instruct: .+\nQuery: 斯卡蒂$/);
+    expect(
+      formatOpenAiEmbeddingInput("斯卡蒂", "Qwen/Qwen3-Embedding-8B", "RETRIEVAL_DOCUMENT"),
+    ).toBe("斯卡蒂");
+    expect(
+      formatOpenAiEmbeddingInput("斯卡蒂", "Qwen/Qwen3-VL-Embedding-8B", "RETRIEVAL_QUERY"),
+    ).toMatch(/^Instruct: .+\nQuery: 斯卡蒂$/);
+    expect(
+      formatOpenAiEmbeddingInput("斯卡蒂", "BAAI/bge-m3", "RETRIEVAL_QUERY"),
+    ).toBe("斯卡蒂");
+    expect(
+      formatOpenAiEmbeddingInput(
+        "斯卡蒂",
+        "BAAI/bge-m3",
+        "RETRIEVAL_QUERY",
+        "Retrieve character entries.",
+      ),
+    ).toBe("Instruct: Retrieve character entries.\nQuery: 斯卡蒂");
+    const preformatted = "Instruct: Custom\nQuery: 斯卡蒂";
+    expect(
+      formatOpenAiEmbeddingInput(preformatted, "Qwen/Qwen3-Embedding-8B", "RETRIEVAL_QUERY"),
+    ).toBe(preformatted);
+  });
+
+  it("R7: slices long lorebook entries cleanly by Unicode code point with continuation offset", () => {
+    const body = `开头😀段落。${"中段设定记录文字。".repeat(220)}结尾密文标记。`;
+    const totalChars = Array.from(body).length;
+    const entry = makeEntry({ id: "e_slice", name: "长卷", content: body });
+    const book = makeBook([entry]);
+
+    const first = expandLorebookEntryDetail(book, entry, {
+      maxEntryTokens: 200,
+      charOffset: 0,
+    });
+    expect(first.truncated).toBe(true);
+    expect(first.totalChars).toBe(totalChars);
+    expect(first.sliceStart).toBe(0);
+    expect(first.nextCharOffset).toBe(first.sliceEnd);
+    expect((first.sliceEnd ?? 0)).toBeGreaterThan(0);
+
+    // Offset past surrogate pair at index 2 must never produce lone surrogates.
+    const emojiOffset = expandLorebookEntryDetail(book, entry, {
+      maxEntryTokens: 50,
+      charOffset: 3,
+    });
+    expect(emojiOffset.content.startsWith("段落")).toBe(true);
+
+    const tail = expandLorebookEntryDetail(book, entry, {
+      maxEntryTokens: 200,
+      charOffset: totalChars - 10,
+    });
+    expect(tail.truncated).toBe(false);
+    expect(tail.nextCharOffset).toBeNull();
+    expect(tail.content).toContain("结尾密文标记。");
+
+    const eof = expandLorebookEntryDetail(book, entry, {
+      maxEntryTokens: 200,
+      charOffset: totalChars + 50,
+    });
+    expect(eof.content).toBe("");
+    expect(eof.truncated).toBe(false);
+    expect(eof.nextCharOffset).toBeNull();
+  });
+
+  it("wires mustInclude (strict + relaxed notice), KWIC snippets, and read_entry continuation hints in main-actor tools", async () => {
+    const db = openDatabase(":memory:");
+    try {
+      runMigrations(db);
+      const longTail = `${"常规巡航日志平稳无异常。".repeat(380)}终章暗语：潮汐零点开启。`;
+      const book = makeBook([
+        makeEntry({
+          id: "e_strict",
+          name: "汐岚",
+          content: "深澜族技术执政官，淡蓝长发，武器是淡紫蓝大剑，常备星盘。",
+        }),
+        makeEntry({
+          id: "e_other",
+          name: "潮生",
+          content: "深澜族港务员，淡蓝短发，负责维修水阀。",
+        }),
+        makeEntry({
+          id: "e_muted",
+          name: "封存执政官",
+          content: "深澜族技术执政官，持有淡紫蓝大剑，属于静音测试条目。",
+        }),
+        makeEntry({
+          id: "e_long",
+          name: "漫长航志",
+          content: longTail,
+        }),
+      ]);
+      const enriched = makeEnrichedIndex([
+        { entryId: "e_strict", title: "汐岚", aliases: ["汐岚", "执政官"], summary: "深澜族执政官，持淡紫蓝大剑。" },
+        { entryId: "e_other", title: "潮生", aliases: ["潮生"], summary: "深澜族港务员。" },
+        { entryId: "e_muted", title: "封存执政官", aliases: ["封存执政官"], summary: "静音条目，持大剑。" },
+        { entryId: "e_long", title: "漫长航志", aliases: ["漫长航志"], summary: "长期航行记录。" },
+      ]);
+      const tools = createMainActorRetrievalTools({
+        config: {
+          arm: "rewritten_hybrid",
+          includeStKeywords: false,
+          isToolArm: true,
+          usesCatalog: false,
+          usesSearchTool: true,
+        },
+        sessionId: "sess_test",
+        books: [book],
+        enrichedIndex: enriched,
+        memoryDeps: { db, resolveEmbeddingProvider: () => null },
+        ancestryNodeIds: [],
+        outOfWindowTurns: [],
+        persistentOrOutOfWindowMemoryCount: 0,
+        alreadyInjectedLoreIds: new Set(),
+        mutedLoreIds: new Set(["e_muted"]),
+        charName: "旁白",
+        userName: "旅人",
+        turnSeed: "seed_1",
+        calibrationFactor: 1.0,
+      });
+      const readTool = tools.find((t) => t.name === "read_entry")!;
+      const searchTool = tools.find((t) => t.name === "search_archive")!;
+
+      const strictRes = (await searchTool.execute("c1", {
+        query: "深澜族",
+        scope: "lorebook",
+        mustInclude: ["深澜族", "大剑"],
+      })) as ArchivistToolResultWithStructured;
+      expect(strictRes.details.refs.map((r) => r.id)).toEqual(["e_strict"]);
+      const strictText = strictRes.content[0]?.type === "text" ? strictRes.content[0].text : "";
+      expect(strictText).toContain("片段：");
+
+      const relaxedRes = (await searchTool.execute("c2", {
+        query: "深澜族 维修水阀",
+        scope: "lorebook",
+        mustInclude: ["深澜族", "失落王冠"],
+      })) as ArchivistToolResultWithStructured;
+      const relaxedText = relaxedRes.content[0]?.type === "text" ? relaxedRes.content[0].text : "";
+      expect(relaxedText).toContain("未找到同时包含「深澜族」「失落王冠」的设定条目");
+      expect(relaxedRes.details.refs.length).toBeGreaterThan(0);
+
+      // Truncated read_entry outputs an explicit continuation offset pointing at the remaining text.
+      const firstSlice = (await readTool.execute("c3", {
+        kind: "lorebook",
+        id: "e_long",
+      })) as ArchivistToolResultWithStructured;
+      const firstText = firstSlice.content[0]?.type === "text" ? firstSlice.content[0].text : "";
+      const offsetMatch = /charOffset=(\d+)/.exec(firstText);
+      expect(offsetMatch).not.toBeNull();
+      const nextOffset = Number(offsetMatch![1]);
+
+      const secondSlice = (await readTool.execute("c4", {
+        kind: "lorebook",
+        id: "e_long",
+        charOffset: nextOffset,
+      })) as ArchivistToolResultWithStructured;
+      const secondText = secondSlice.content[0]?.type === "text" ? secondSlice.content[0].text : "";
+      expect(secondText).toContain("终章暗语：潮汐零点开启。");
+      expect(secondText).toContain("已至末尾");
+
+      // prepareArguments strips unknown fields and enforces mustInclude array length <= 4.
+      const baseSearch = createArchivistTools({
+        sessionId: "sess_test",
+        books: [book],
+        memoryDeps: { db, resolveEmbeddingProvider: () => null },
+        ancestryNodeIds: [],
+        outOfWindowTurns: [],
+        alreadyInjectedLoreIds: new Set(),
+        mutedLoreIds: new Set(),
+        charName: "旁白",
+        userName: "旅人",
+        turnSeed: "seed_1",
+        calibrationFactor: 1.0,
+      }).find((t) => t.name === "search_archive")!;
+      const prepared = baseSearch.prepareArguments?.({
+        query: "测试",
+        mustInclude: ["一", "二", "三", "四", "五"],
+        forActorFirewall: false,
+      }) as Record<string, unknown>;
+      expect(prepared["forActorFirewall"]).toBeUndefined();
+      expect(prepared["mustInclude"]).toEqual(["一", "二", "三", "四"]);
+    } finally {
+      closeDatabase(db);
+    }
+  });
+});

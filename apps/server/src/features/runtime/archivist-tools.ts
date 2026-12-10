@@ -9,6 +9,12 @@ import {
 import * as v from "valibot";
 import type { FetchImpl, LookupFn } from "../../lib/outbound.ts";
 import {
+  MAX_MUST_INCLUDE_TERMS,
+  MAX_MUST_INCLUDE_TERM_CHARS,
+  type MustIncludeStatus,
+  normalizeMustIncludeTerms,
+} from "../lorebooks/bm25f-retriever.ts";
+import {
   DEFAULT_LORE_MIN_COSINE,
   LORE_QUERY_EMBED_TIMEOUT_MS,
   hybridSearchLorebooks,
@@ -54,8 +60,10 @@ export const ARCHIVIST_QUERY_EMBED_TIMEOUT_MS = LORE_QUERY_EMBED_TIMEOUT_MS;
 const PAST_TURN_MAX_CHARS = 400;
 const MAX_QUERY_CHARS = 160;
 const MAX_ID_CHARS = 120;
-const DEFAULT_SEARCH_LIMIT = 4;
-const MAX_SEARCH_LIMIT = 6;
+const MAX_CHAR_OFFSET = 200_000;
+export const DEFAULT_SEARCH_LIMIT = 10;
+export const MAX_SEARCH_LIMIT = 15;
+export const MAX_SECONDARY_SCOPE_LIMIT = 6;
 const DEFAULT_PAST_TURN_RADIUS = 2;
 const MAX_PAST_TURN_RADIUS = 4;
 
@@ -119,6 +127,11 @@ export type StructuredLoreEntryPayload = {
   snippet120: string;
   truncated: boolean;
   tokens: number;
+  totalChars?: number;
+  sliceStart?: number;
+  sliceEnd?: number;
+  nextCharOffset?: number | null;
+  kwicSnippet?: string;
 };
 
 export type StructuredMemoryHit = {
@@ -148,6 +161,8 @@ export type SearchArchiveStructuredContent = {
   memoryHits: StructuredMemoryHit[];
   pastTurnHits: StructuredPastTurnHit[];
   memoryShortCircuited?: boolean;
+  mustIncludeTerms?: string[];
+  mustIncludeStatus?: MustIncludeStatus;
 };
 
 export type ReadEntryStructuredContent =
@@ -194,6 +209,15 @@ const ReadEntryArgsSchema = v.strictObject({
     ),
     DEFAULT_PAST_TURN_RADIUS,
   ),
+  charOffset: v.optional(
+    v.pipe(
+      v.number(),
+      v.integer(),
+      v.minValue(0),
+      v.maxValue(MAX_CHAR_OFFSET),
+    ),
+    0,
+  ),
 });
 
 const SearchArchiveArgsSchema = v.strictObject({
@@ -210,6 +234,19 @@ const SearchArchiveArgsSchema = v.strictObject({
   limit: v.optional(
     v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(MAX_SEARCH_LIMIT)),
     DEFAULT_SEARCH_LIMIT,
+  ),
+  mustInclude: v.optional(
+    v.pipe(
+      v.array(
+        v.pipe(
+          v.string(),
+          v.trim(),
+          v.minLength(1),
+          v.maxLength(MAX_MUST_INCLUDE_TERM_CHARS),
+        ),
+      ),
+      v.maxLength(MAX_MUST_INCLUDE_TERMS),
+    ),
   ),
 });
 
@@ -321,14 +358,31 @@ function makeErrorResult(
   };
 }
 
-/** Formats compact 120-char model-visible lines for a `search_archive` payload. */
+/** Formats a single user-visible line announcing soft fallback when `mustInclude` yields zero exact matches. */
+export function formatMustIncludeRelaxedNotice(
+  terms: readonly string[],
+): string {
+  const quoted = terms.map((term) => `「${term}」`).join("");
+  return `[提示：未找到同时包含${quoted}的设定条目，以下为放宽条件后的最相近候选]`;
+}
+
+/** Formats compact model-visible lines for a `search_archive` payload. */
 export function formatSearchArchiveText(
   payload: SearchArchiveStructuredContent,
   extraNote?: string,
 ): string {
   const lines: string[] = [];
+  if (
+    payload.mustIncludeStatus === "relaxed" &&
+    payload.mustIncludeTerms &&
+    payload.mustIncludeTerms.length > 0 &&
+    payload.lorebookHits.length > 0
+  ) {
+    lines.push(formatMustIncludeRelaxedNotice(payload.mustIncludeTerms));
+  }
   for (const lore of payload.lorebookHits) {
-    lines.push(`- [lorebook] ${lore.id} | ${lore.title} — ${lore.snippet120}`);
+    const excerpt = lore.kwicSnippet || lore.snippet120;
+    lines.push(`- [lorebook] ${lore.id} | ${lore.title} — ${excerpt}`);
   }
   for (const mem of payload.memoryHits) {
     const src = mem.sourceNodeId ? ` (src:${mem.sourceNodeId})` : "";
@@ -431,6 +485,13 @@ const READ_ENTRY_SCHEMA = {
       description:
         "For kind='past_turn', turns before and after the target node (default 2, clamped 0..4).",
     },
+    charOffset: {
+      type: "integer",
+      minimum: 0,
+      maximum: MAX_CHAR_OFFSET,
+      description:
+        "For kind='lorebook', optional 0-based character offset to continue reading a truncated entry.",
+    },
   },
   required: ["kind", "id"],
 } as unknown as ArchivistToolSchema;
@@ -452,7 +513,17 @@ const SEARCH_ARCHIVE_SCHEMA = {
       type: "integer",
       minimum: 1,
       maximum: MAX_SEARCH_LIMIT,
-      description: "Maximum hits per source (1..6, default 4).",
+      description:
+        "Maximum lorebook hits (1..15, default 10). Memories and past turns stay capped at 6 when scope='all'.",
+    },
+    mustInclude: {
+      type: "array",
+      maxItems: MAX_MUST_INCLUDE_TERMS,
+      items: {
+        type: "string",
+      },
+      description:
+        "Optional list of up to 4 required keywords for strict multi-condition intersection across lorebook entries (falls back softly if none match all terms).",
     },
   },
   required: ["query"],
@@ -505,10 +576,12 @@ export function createArchivistTools(
         0,
         MAX_PAST_TURN_RADIUS,
       );
+      const charOffset = clampIntArg(record["charOffset"], 0, MAX_CHAR_OFFSET);
       return {
         ...(kind !== undefined ? { kind } : {}),
         ...(id !== undefined ? { id } : {}),
         ...(windowRadius !== undefined ? { windowRadius } : {}),
+        ...(charOffset !== undefined ? { charOffset } : {}),
       };
     },
     execute: async (_toolCallId, rawParams): Promise<ArchivistToolResultWithStructured> => {
@@ -516,11 +589,12 @@ export function createArchivistTools(
       if (!parsed.success) {
         return makeErrorResult("Invalid read_entry arguments.", "");
       }
-      const { kind, id, windowRadius } = parsed.output;
+      const { kind, id, windowRadius, charOffset } = parsed.output;
       if (kind === "lorebook") {
         const entry = getLorebookEntryById(ctx.books, id, {
           mutedIds: ctx.mutedLoreIds,
           maxEntryTokens: MAX_LOREBOOK_FULL_ENTRY_TOKENS,
+          charOffset,
           charName: ctx.charName,
           userName: ctx.userName,
           seedPrefix: ctx.turnSeed,
@@ -623,10 +697,19 @@ export function createArchivistTools(
           ? rawScope
           : undefined;
       const limit = clampIntArg(record["limit"], 1, MAX_SEARCH_LIMIT);
+      const rawMust = record["mustInclude"];
+      const sanitizedMust = Array.isArray(rawMust)
+        ? normalizeMustIncludeTerms(
+            rawMust
+              .map((item) => sanitizeStringArg(item, MAX_MUST_INCLUDE_TERM_CHARS))
+              .filter((item): item is string => item !== undefined),
+          )
+        : [];
       return {
         ...(query !== undefined ? { query } : {}),
         ...(scope !== undefined ? { scope } : {}),
         ...(limit !== undefined ? { limit } : {}),
+        ...(sanitizedMust.length > 0 ? { mustInclude: sanitizedMust } : {}),
       };
     },
     execute: async (
@@ -638,7 +721,9 @@ export function createArchivistTools(
       if (!parsed.success) {
         return makeErrorResult("Invalid search_archive arguments.", "");
       }
-      const { query, scope, limit } = parsed.output;
+      const { query, scope, limit, mustInclude } = parsed.output;
+      const secondaryLimit =
+        scope === "all" ? Math.min(limit, MAX_SECONDARY_SCOPE_LIMIT) : limit;
       const wantLore = scope === "all" || scope === "lorebook";
       const wantMemory = scope === "all" || scope === "memory";
       const wantPastTurns = scope === "all" || scope === "past_turns";
@@ -685,6 +770,8 @@ export function createArchivistTools(
       }
 
       const lorebookHits: StructuredLoreEntryPayload[] = [];
+      let mustIncludeTerms: string[] | undefined;
+      let mustIncludeStatus: MustIncludeStatus | undefined;
       if (wantLore && eligibleLoreIds.length > 0 && !signal?.aborted) {
         const hybrid = await hybridSearchLorebooks(
           {
@@ -696,6 +783,7 @@ export function createArchivistTools(
           {
             books: ctx.books,
             queryText: query,
+            mustInclude,
             mode: "turn",
             excludeIds: ctx.alreadyInjectedLoreIds,
             mutedIds: ctx.mutedLoreIds,
@@ -715,6 +803,10 @@ export function createArchivistTools(
             signal,
           },
         );
+        mustIncludeTerms = hybrid.mustIncludeTerms
+          ? [...hybrid.mustIncludeTerms]
+          : undefined;
+        mustIncludeStatus = hybrid.mustIncludeStatus;
         const bookMap = new Map(ctx.books.map((book) => [book.id, book]));
         for (const hit of hybrid.hits) {
           const book = bookMap.get(hit.lorebookId);
@@ -728,7 +820,11 @@ export function createArchivistTools(
             seedPrefix: ctx.turnSeed,
             calibrationFactor: ctx.calibrationFactor,
           });
-          lorebookHits.push({ ...detail, keys: [...detail.keys] });
+          lorebookHits.push({
+            ...detail,
+            keys: [...detail.keys],
+            ...(hit.kwicSnippet ? { kwicSnippet: hit.kwicSnippet } : {}),
+          });
         }
       }
 
@@ -736,7 +832,7 @@ export function createArchivistTools(
       if (wantMemory && !memoryShortCircuited && !signal?.aborted) {
         const retrievalLimit = Math.min(
           24,
-          limit + (ctx.alreadyInjectedMemoryIds?.size ?? 0),
+          secondaryLimit + (ctx.alreadyInjectedMemoryIds?.size ?? 0),
         );
         const retrieval = await retrieveAncestryMemories(ctx.memoryDeps, {
           sessionId: ctx.sessionId,
@@ -780,7 +876,7 @@ export function createArchivistTools(
               LOREBOOK_SNIPPET_MAX_CHARS,
             ),
           });
-          if (memoryHits.length >= limit) {
+          if (memoryHits.length >= secondaryLimit) {
             break;
           }
         }
@@ -804,7 +900,7 @@ export function createArchivistTools(
             ? b.score - a.score
             : b.hit.turnIndex - a.hit.turnIndex,
         );
-        for (const item of scored.slice(0, limit)) {
+        for (const item of scored.slice(0, secondaryLimit)) {
           pastTurnHits.push(item.hit);
         }
       }
@@ -817,6 +913,8 @@ export function createArchivistTools(
         memoryHits,
         pastTurnHits,
         ...(memoryShortCircuited ? { memoryShortCircuited: true } : {}),
+        ...(mustIncludeTerms ? { mustIncludeTerms } : {}),
+        ...(mustIncludeStatus ? { mustIncludeStatus } : {}),
       };
       const refs: RetrievedTraceRef[] = [
         ...lorebookHits.map(

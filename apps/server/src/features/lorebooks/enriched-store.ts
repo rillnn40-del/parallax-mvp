@@ -227,6 +227,58 @@ export function loadEnrichedLoreIndexFromDb(
 }
 
 /**
+ * Loads raw `Float32Array` enriched lorebook embeddings directly from SQLite
+ * without round-tripping through boxed JavaScript `number[]` arrays.
+ */
+export function loadEnrichedLoreVectorsFromDb(
+  db: SqliteDb,
+  lorebookIds: readonly string[],
+  expectedModel: string,
+  expectedDim: number,
+  options?: { readonly includeRaw?: boolean },
+): Map<string, Float32Array> {
+  const vectors = new Map<string, Float32Array>();
+  const cleanModel = expectedModel.trim();
+  if (
+    lorebookIds.length === 0 ||
+    cleanModel.length === 0 ||
+    !Number.isInteger(expectedDim) ||
+    expectedDim < 1
+  ) {
+    return vectors;
+  }
+  const sourceClause =
+    options?.includeRaw === true
+      ? "AND embedding_source IN ('enriched', 'raw')"
+      : "AND embedding_source = 'enriched'";
+  for (let offset = 0; offset < lorebookIds.length; offset += SQL_IN_CHUNK_SIZE) {
+    const chunk = lorebookIds.slice(offset, offset + SQL_IN_CHUNK_SIZE);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const rows = db
+      .prepare(
+        `SELECT entry_id, embedding_blob
+         FROM lorebook_entry_embeddings
+         WHERE lorebook_id IN (${placeholders})
+           AND embedding_model = ?
+           AND embedding_dim = ?
+           AND embedding_blob IS NOT NULL
+           ${sourceClause}`,
+      )
+      .all(...chunk, cleanModel, expectedDim) as Array<{
+      readonly entry_id: string;
+      readonly embedding_blob: Buffer;
+    }>;
+    for (const row of rows) {
+      const vec = bufferToFloat32(row.embedding_blob);
+      if (vec && vec.length === expectedDim) {
+        vectors.set(row.entry_id, vec);
+      }
+    }
+  }
+  return vectors;
+}
+
+/**
  * Synchronously persists enriched entries for `lorebookId` into
  * `lorebook_entry_embeddings` inside a single `BEGIN IMMEDIATE` transaction,
  * fencing against mid-flight book deletion, concurrent entry edits, and
