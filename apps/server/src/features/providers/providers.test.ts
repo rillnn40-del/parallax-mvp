@@ -127,7 +127,9 @@ describe("Slice 1 — Provider profiles, outbound SSRF guard & bootstrap", () =>
     const boot = v.parse(BootstrapResponseSchema, await bootRes.json());
     expect(boot.devMode).toBe(true);
     expect(boot.providers.some((p) => p.kind === "faux")).toBe(true);
-    expect(boot.slots).toHaveLength(5);
+    expect(boot.slots).toHaveLength(6);
+    const rerankSlot = boot.slots.find((s) => s.slot === "rerank");
+    expect(rerankSlot?.providerId).toBeNull();
     const directorSlot = boot.slots.find((s) => s.slot === "director");
     expect(directorSlot?.providerId).toBe(FAUX_PROVIDER_ID);
     expect(directorSlot?.modelId).toBe(FAUX_CHAT_MODEL);

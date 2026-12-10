@@ -91,6 +91,14 @@ export const MODEL_SLOT_META: ReadonlyArray<{
     probeKind: "embedding",
   },
   {
+    slot: "rerank",
+    label: "重排模型",
+    description:
+      "用于对查档候选做二次精排，提升多条件设定检索准确度；留空则直接使用混合排序。",
+    emptyFallback: "暂不启用",
+    probeKind: "auto",
+  },
+  {
     slot: "image",
     label: "场景插画",
     description: "预留给多模态视觉与场景配图扩展。",

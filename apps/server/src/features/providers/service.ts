@@ -30,12 +30,14 @@ const ALL_SLOTS: readonly ModelSlot[] = [
   "director",
   "memory",
   "embedding",
+  "rerank",
   "image",
 ];
 
 export const FAUX_PROVIDER_ID = "prov_faux_dev";
 export const FAUX_CHAT_MODEL = "parallax-faux-v1";
 export const FAUX_EMBED_MODEL = "parallax-faux-embed-v1";
+export const FAUX_RERANK_MODEL = "parallax-faux-rerank-v1";
 export const FAUX_IMAGE_MODEL = "parallax-faux-image-v1";
 export const ARCHIVIST_DEDICATED_TIMEOUT_MS = 10_000;
 export const ARCHIVIST_CHAT_FALLBACK_TIMEOUT_MS = 10_000;
@@ -149,7 +151,7 @@ export function ensureProviderBaseline(db: SqliteDb, devMode: boolean): void {
           now,
         );
 
-      const defaultModels: Record<ModelSlot, string> = {
+      const defaultModels: Partial<Record<ModelSlot, string>> = {
         chat: FAUX_CHAT_MODEL,
         director: FAUX_CHAT_MODEL,
         memory: FAUX_CHAT_MODEL,
@@ -158,13 +160,18 @@ export function ensureProviderBaseline(db: SqliteDb, devMode: boolean): void {
       };
 
       for (const slot of ALL_SLOTS) {
+        const defaultModel = defaultModels[slot];
+        if (!defaultModel) {
+          // Keep optional rerank unbound in --dev so naive faux overlap never masks real hybrid ranking.
+          continue;
+        }
         conn
           .prepare(
             `UPDATE model_slot_bindings
              SET provider_id = ?, model_id = ?, updated_at_ms = ?
              WHERE slot = ? AND provider_id IS NULL`,
           )
-          .run(FAUX_PROVIDER_ID, defaultModels[slot], now, slot);
+          .run(FAUX_PROVIDER_ID, defaultModel, now, slot);
       }
     } else {
       conn

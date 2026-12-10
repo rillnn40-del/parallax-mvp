@@ -33,7 +33,13 @@ import {
   scorePlainTextRelevance,
   truncateCodePoints,
 } from "../lorebooks/search.ts";
-import { type EmbeddingResult, requestEmbedding } from "../memory/embeddings.ts";
+import {
+  RERANK_MAX_DOCUMENTS,
+  formatLorebookRerankDocument,
+  rerankCandidates,
+} from "../lorebooks/reranker.ts";
+import { type EmbeddingResult, type ResolvedSlotProvider, requestEmbedding } from "../memory/embeddings.ts";
+import { resolveSlotProvider } from "../providers/service.ts";
 import {
   type MemoryServiceDeps,
   isMemoryVisibleToActor,
@@ -113,6 +119,7 @@ export interface ArchivistToolContext {
         readonly timedOut: boolean;
       }
     | undefined;
+  readonly resolveRerankSlot?: () => ResolvedSlotProvider | null;
   readonly fetchImpl?: FetchImpl;
   readonly lookupFn?: LookupFn;
 }
@@ -773,6 +780,13 @@ export function createArchivistTools(
       let mustIncludeTerms: string[] | undefined;
       let mustIncludeStatus: MustIncludeStatus | undefined;
       if (wantLore && eligibleLoreIds.length > 0 && !signal?.aborted) {
+        const rerankSlot = (
+          ctx.resolveRerankSlot ??
+          (() => resolveSlotProvider(ctx.memoryDeps.db, "rerank"))
+        )();
+        const loreCandidateLimit = rerankSlot
+          ? Math.max(limit, RERANK_MAX_DOCUMENTS)
+          : limit;
         const hybrid = await hybridSearchLorebooks(
           {
             db: ctx.memoryDeps.db,
@@ -787,7 +801,7 @@ export function createArchivistTools(
             mode: "turn",
             excludeIds: ctx.alreadyInjectedLoreIds,
             mutedIds: ctx.mutedLoreIds,
-            maxItems: limit,
+            maxItems: loreCandidateLimit,
             minCosine: DEFAULT_LORE_MIN_COSINE,
             embeddingTimeoutMs,
             ...(sharedEmbedding !== undefined
@@ -808,6 +822,7 @@ export function createArchivistTools(
           : undefined;
         mustIncludeStatus = hybrid.mustIncludeStatus;
         const bookMap = new Map(ctx.books.map((book) => [book.id, book]));
+        const expandedHits: StructuredLoreEntryPayload[] = [];
         for (const hit of hybrid.hits) {
           const book = bookMap.get(hit.lorebookId);
           if (!book) {
@@ -820,11 +835,38 @@ export function createArchivistTools(
             seedPrefix: ctx.turnSeed,
             calibrationFactor: ctx.calibrationFactor,
           });
-          lorebookHits.push({
+          expandedHits.push({
             ...detail,
             keys: [...detail.keys],
             ...(hit.kwicSnippet ? { kwicSnippet: hit.kwicSnippet } : {}),
           });
+        }
+        if (rerankSlot && expandedHits.length >= 2 && !signal?.aborted) {
+          const reranked = await rerankCandidates({
+            query,
+            candidates: expandedHits.map((item) => ({
+              id: item.id,
+              text: formatLorebookRerankDocument({
+                title: item.title,
+                aliases: item.keys,
+                summary: item.snippet120,
+                kwicSnippet: item.kwicSnippet,
+              }),
+            })),
+            topN: limit,
+            slot: rerankSlot,
+            signal,
+            fetchImpl,
+            lookupFn,
+          });
+          for (const ordered of reranked.items) {
+            const matched = expandedHits[ordered.index];
+            if (matched) {
+              lorebookHits.push(matched);
+            }
+          }
+        } else {
+          lorebookHits.push(...expandedHits.slice(0, limit));
         }
       }
 

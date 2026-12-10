@@ -702,6 +702,28 @@ export const MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 12,
+    name: "0012_add_rerank_model_slot",
+    requiresForeignKeysOff: true,
+    up(db) {
+      db.exec(`
+        CREATE TABLE model_slot_bindings_new (
+          slot TEXT PRIMARY KEY CHECK (slot IN ('chat', 'director', 'memory', 'embedding', 'rerank', 'image')),
+          provider_id TEXT REFERENCES provider_profiles(id) ON DELETE SET NULL,
+          model_id TEXT NOT NULL DEFAULT '',
+          updated_at_ms INTEGER NOT NULL
+        );
+
+        INSERT INTO model_slot_bindings_new (slot, provider_id, model_id, updated_at_ms)
+        SELECT slot, provider_id, model_id, updated_at_ms
+        FROM model_slot_bindings;
+
+        DROP TABLE model_slot_bindings;
+        ALTER TABLE model_slot_bindings_new RENAME TO model_slot_bindings;
+      `);
+    },
+  },
 ];
 
 export function runMigrations(

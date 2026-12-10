@@ -35,6 +35,7 @@ export const ModelSlotSchema = v.picklist([
   "director",
   "memory",
   "embedding",
+  "rerank",
   "image",
 ]);
 
@@ -50,10 +51,10 @@ export const ProbeKindSchema = v.picklist(["auto", "chat", "embedding"]);
 export const PROVIDER_SLOT_CAPABILITIES: Readonly<
   Record<ProviderKind, readonly ModelSlot[]>
 > = {
-  "openai-compatible": ["chat", "director", "memory", "embedding", "image"],
+  "openai-compatible": ["chat", "director", "memory", "embedding", "rerank", "image"],
   anthropic: ["chat", "director", "memory"],
   google: ["chat", "director", "memory", "embedding", "image"],
-  faux: ["chat", "director", "memory", "embedding", "image"],
+  faux: ["chat", "director", "memory", "embedding", "rerank", "image"],
 };
 
 export function isProviderKindSupportedForSlot(
@@ -75,6 +76,9 @@ export function getSlotUnsupportedReason(
   }
   if (kind === "anthropic" && slot === "image") {
     return "Anthropic 协议暂不支持场景插画生成接口";
+  }
+  if (slot === "rerank") {
+    return "仅 OpenAI 兼容或本地调试端点支持重排接口";
   }
   return "当前协议暂不支持该功能槽位";
 }

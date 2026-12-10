@@ -1,0 +1,252 @@
+import * as v from "valibot";
+import type { FetchImpl, LookupFn } from "../../lib/outbound.ts";
+import {
+  type ResolvedSlotProvider,
+  fetchJsonWithAbortTimeout,
+} from "../memory/embeddings.ts";
+import { tokenizeQueryForBm25f } from "./bm25f-retriever.ts";
+import { truncateCodePoints } from "./search.ts";
+
+export const DEFAULT_RERANK_TIMEOUT_MS = 3_500;
+export const RERANK_MAX_DOCUMENTS = 25;
+export const RERANK_DOC_MAX_CHARS = 500;
+
+export type RerankDegradedReason =
+  | "unbound"
+  | "too_few_candidates"
+  | "unsupported_kind"
+  | "aborted"
+  | "timeout"
+  | "upstream_error"
+  | "invalid_response"
+  | null;
+
+export interface RerankCandidateInput {
+  readonly id: string;
+  readonly text: string;
+}
+
+export interface RerankOrderedItem {
+  readonly id: string;
+  readonly index: number;
+  readonly score: number;
+}
+
+export interface RerankResult {
+  readonly applied: boolean;
+  readonly items: readonly RerankOrderedItem[];
+  readonly degradedReason: RerankDegradedReason;
+}
+
+const RerankResponseSchema = v.object({
+  results: v.array(
+    v.object({
+      index: v.pipe(v.number(), v.integer()),
+      relevance_score: v.pipe(v.number(), v.finite()),
+    }),
+  ),
+});
+
+function buildPassthrough(
+  candidates: readonly RerankCandidateInput[],
+  topN: number,
+  degradedReason: Exclude<RerankDegradedReason, null>,
+): RerankResult {
+  const limit = Math.max(0, Math.min(candidates.length, Math.floor(topN)));
+  return {
+    applied: false,
+    items: candidates.slice(0, limit).map((item, index) => ({
+      id: item.id,
+      index,
+      score: 0,
+    })),
+    degradedReason,
+  };
+}
+
+function rerankWithFauxOverlap(
+  query: string,
+  candidates: readonly RerankCandidateInput[],
+  topN: number,
+): RerankResult {
+  const tokens = tokenizeQueryForBm25f(query, true);
+  const scored = candidates.map((candidate, index) => {
+    const norm = candidate.text.normalize("NFKC").toLowerCase();
+    let score = 0;
+    for (const token of tokens) {
+      const surface = token.key.slice(2);
+      if (surface.length > 0 && norm.includes(surface)) {
+        score += token.weight;
+      }
+    }
+    return { id: candidate.id, index, score };
+  });
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+  const limit = Math.max(1, Math.min(scored.length, Math.floor(topN)));
+  return {
+    applied: true,
+    items: scored.slice(0, limit),
+    degradedReason: null,
+  };
+}
+
+/** Builds a bounded contextual reranker input combining entity header fields and KWIC excerpt. */
+export function formatLorebookRerankDocument(args: {
+  readonly title: string;
+  readonly aliases?: readonly string[];
+  readonly summary?: string;
+  readonly kwicSnippet?: string;
+}): string {
+  const headerParts: string[] = [args.title.trim()];
+  const aliases = (args.aliases ?? [])
+    .map((a) => a.trim())
+    .filter((a) => a.length > 0)
+    .slice(0, 6);
+  if (aliases.length > 0) {
+    headerParts.push(`（${aliases.join(" / ")}）`);
+  }
+  const summary = args.summary?.trim() ?? "";
+  if (summary.length > 0) {
+    headerParts.push(` — ${summary}`);
+  }
+  const header = headerParts.join("");
+  const kwic = args.kwicSnippet?.trim() ?? "";
+  const combined = kwic.length > 0 ? `${header}\n${kwic}` : header;
+  return truncateCodePoints(combined, RERANK_DOC_MAX_CHARS);
+}
+
+/**
+ * Optionally reranks first-stage retrieval candidates through an OpenAI/SiliconFlow-compatible
+ * `POST /rerank` endpoint (or deterministic `faux` overlap scorer).
+ * Zero retries on the interactive hot path; fails open to the input ranking on any error,
+ * SSRF rejection, timeout, abort, or invalid/out-of-range index payload.
+ */
+export async function rerankCandidates(args: {
+  readonly query: string;
+  readonly candidates: readonly RerankCandidateInput[];
+  readonly topN: number;
+  readonly slot: ResolvedSlotProvider | null;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: FetchImpl;
+  readonly lookupFn?: LookupFn;
+}): Promise<RerankResult> {
+  const cleanQuery = args.query.trim();
+  const topN = Math.max(1, Math.floor(args.topN));
+  if (args.candidates.length < 2 || cleanQuery.length === 0) {
+    return buildPassthrough(args.candidates, topN, "too_few_candidates");
+  }
+  if (!args.slot) {
+    return buildPassthrough(args.candidates, topN, "unbound");
+  }
+  const model = args.slot.modelId.trim() || args.slot.provider.defaultModel.trim();
+  if (model.length === 0) {
+    return buildPassthrough(args.candidates, topN, "unbound");
+  }
+  const sliced = args.candidates.slice(0, RERANK_MAX_DOCUMENTS);
+  const effectiveTopN = Math.max(1, Math.min(sliced.length, topN));
+
+  if (args.slot.provider.kind === "faux") {
+    return rerankWithFauxOverlap(cleanQuery, sliced, effectiveTopN);
+  }
+  if (args.slot.provider.kind !== "openai-compatible") {
+    return buildPassthrough(sliced, effectiveTopN, "unsupported_kind");
+  }
+  if (args.signal?.aborted) {
+    return buildPassthrough(sliced, effectiveTopN, "aborted");
+  }
+
+  const cleanBase = args.slot.provider.baseUrl.trim().replace(/\/+$/u, "");
+  if (cleanBase.length === 0) {
+    return buildPassthrough(sliced, effectiveTopN, "upstream_error");
+  }
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  const apiKey = args.slot.provider.apiKey.trim();
+  if (apiKey.length > 0) {
+    headers["Authorization"] = `Bearer ${apiKey}`;
+  }
+
+  const documents = sliced.map((candidate) =>
+    truncateCodePoints(candidate.text, RERANK_DOC_MAX_CHARS),
+  );
+  const timeoutMs =
+    args.timeoutMs !== undefined &&
+    Number.isFinite(args.timeoutMs) &&
+    args.timeoutMs > 0
+      ? Math.max(1, Math.floor(args.timeoutMs))
+      : DEFAULT_RERANK_TIMEOUT_MS;
+
+  let timedOut = false;
+  const json = await fetchJsonWithAbortTimeout(`${cleanBase}/rerank`, {
+    headers,
+    body: JSON.stringify({
+      model,
+      query: cleanQuery,
+      documents,
+      top_n: effectiveTopN,
+      return_documents: false,
+    }),
+    timeoutMs,
+    signal: args.signal,
+    fetchImpl: args.fetchImpl,
+    lookupFn: args.lookupFn,
+    useOutboundProxy: args.slot.provider.useOutboundProxy,
+    onTimeout: () => {
+      timedOut = true;
+    },
+  });
+
+  if (args.signal?.aborted) {
+    return buildPassthrough(sliced, effectiveTopN, "aborted");
+  }
+  if (timedOut) {
+    return buildPassthrough(sliced, effectiveTopN, "timeout");
+  }
+  if (json === null) {
+    return buildPassthrough(sliced, effectiveTopN, "upstream_error");
+  }
+
+  const parsed = v.safeParse(RerankResponseSchema, json);
+  if (!parsed.success || parsed.output.results.length === 0) {
+    return buildPassthrough(sliced, effectiveTopN, "invalid_response");
+  }
+
+  const bestByIndex = new Map<number, number>();
+  for (const row of parsed.output.results) {
+    if (row.index < 0 || row.index >= sliced.length) {
+      return buildPassthrough(sliced, effectiveTopN, "invalid_response");
+    }
+    const prev = bestByIndex.get(row.index);
+    if (prev === undefined || row.relevance_score > prev) {
+      bestByIndex.set(row.index, row.relevance_score);
+    }
+  }
+  if (bestByIndex.size === 0) {
+    return buildPassthrough(sliced, effectiveTopN, "invalid_response");
+  }
+
+  const ordered: RerankOrderedItem[] = Array.from(bestByIndex.entries())
+    .toSorted((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0] - b[0]))
+    .map(([index, score]) => ({
+      id: sliced[index]!.id,
+      index,
+      score,
+    }));
+
+  if (ordered.length < effectiveTopN) {
+    for (let i = 0; i < sliced.length && ordered.length < effectiveTopN; i += 1) {
+      if (!bestByIndex.has(i)) {
+        ordered.push({ id: sliced[i]!.id, index: i, score: Number.NEGATIVE_INFINITY });
+      }
+    }
+  }
+
+  return {
+    applied: true,
+    items: ordered.slice(0, effectiveTopN),
+    degradedReason: null,
+  };
+}

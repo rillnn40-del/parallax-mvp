@@ -50,7 +50,17 @@ import {
   truncateCodePoints,
 } from "../lorebooks/search.ts";
 import { listLorebooks } from "../lorebooks/service.ts";
-import { type EmbeddingResult, requestEmbedding } from "../memory/embeddings.ts";
+import {
+  RERANK_MAX_DOCUMENTS,
+  formatLorebookRerankDocument,
+  rerankCandidates,
+} from "../lorebooks/reranker.ts";
+import {
+  type EmbeddingResult,
+  type ResolvedSlotProvider,
+  requestEmbedding,
+} from "../memory/embeddings.ts";
+import { resolveSlotProvider } from "../providers/service.ts";
 import {
   type MemoryServiceDeps,
   describeActorVisibleActiveMemories,
@@ -170,6 +180,8 @@ export interface MainActorToolContext {
     model: string,
     dim: number,
   ) => ReadonlyMap<string, Float32Array>;
+  /** Optional resolver returning the bound Cross-Encoder reranker slot when configured. */
+  readonly resolveRerankSlot?: () => ResolvedSlotProvider | null;
   readonly memoryDeps: MemoryServiceDeps;
   readonly ancestryNodeIds: readonly string[];
   readonly outOfWindowTurns: readonly OutOfWindowTurnRecord[];
@@ -322,6 +334,9 @@ export function createMainActorRetrievalTools(
     queryEmbeddingTimeoutMs: embeddingTimeoutMs,
     getPrecomputedQueryEmbedding: (callId) =>
       precomputedQueryEmbeddings.get(callId),
+    ...(ctx.resolveRerankSlot
+      ? { resolveRerankSlot: ctx.resolveRerankSlot }
+      : {}),
     fetchImpl: ctx.fetchImpl,
     lookupFn: ctx.lookupFn,
   });
@@ -454,6 +469,13 @@ export function createMainActorRetrievalTools(
             })
           : null;
 
+      const rerankSlot = (
+        ctx.resolveRerankSlot ??
+        (() => resolveSlotProvider(ctx.memoryDeps.db, "rerank"))
+      )();
+      const candidateLimit = rerankSlot
+        ? Math.max(limit, RERANK_MAX_DOCUMENTS)
+        : limit;
       const vectorMap =
         queryVec !== null
           ? getSearchVectors(queryVec.model, queryVec.vector.length)
@@ -475,22 +497,13 @@ export function createMainActorRetrievalTools(
         mustInclude: prepared.mustInclude,
         excludeIds: ctx.alreadyInjectedLoreIds,
         mutedIds: ctx.mutedLoreIds,
-        limit,
+        limit: candidateLimit,
       });
 
-      const loreRefs: RetrievedTraceRef[] = [];
-      const loreLines: string[] = [];
-      if (
-        retrieval.mustIncludeStatus === "relaxed" &&
-        retrieval.mustIncludeTerms.length > 0 &&
-        retrieval.hits.length > 0
-      ) {
-        loreLines.push(formatMustIncludeRelaxedNotice(retrieval.mustIncludeTerms));
-      }
-      for (const hit of retrieval.hits) {
+      const preparedHits = retrieval.hits.flatMap((hit) => {
         const book = bookById.get(hit.lorebookId);
         if (!book) {
-          continue;
+          return [];
         }
         const detail = expandLorebookEntryDetail(book, hit.entry, {
           maxEntryTokens: MAX_LOREBOOK_ENTRY_TOKENS,
@@ -499,20 +512,58 @@ export function createMainActorRetrievalTools(
           seedPrefix: ctx.turnSeed,
           calibrationFactor: ctx.calibrationFactor,
         });
-        const cached = ctx.enrichedIndex.entries[hit.entry.id];
+        const cached = ctx.enrichedIndex!.entries[hit.entry.id];
+        const kwic = hit.entry.content.includes("{{")
+          ? buildKwicSnippet(
+              detail.content,
+              retrieval.queryTermIdfs,
+              retrieval.mustIncludeTerms,
+            ) || hit.kwicSnippet
+          : hit.kwicSnippet;
+        return [{ hit, detail, cached, kwic }];
+      });
+
+      let finalHits = preparedHits.slice(0, limit);
+      if (rerankSlot && preparedHits.length >= 2 && !signal?.aborted) {
+        const reranked = await rerankCandidates({
+          query,
+          candidates: preparedHits.map((item) => ({
+            id: item.detail.id,
+            text: formatLorebookRerankDocument({
+              title: item.detail.title,
+              aliases: item.cached?.aliases ?? item.detail.keys,
+              summary: item.cached?.summary || item.detail.snippet120,
+              kwicSnippet: item.kwic,
+            }),
+          })),
+          topN: limit,
+          slot: rerankSlot,
+          signal,
+          fetchImpl,
+          lookupFn,
+        });
+        finalHits = reranked.items
+          .map((ordered) => preparedHits[ordered.index])
+          .filter(
+            (item): item is (typeof preparedHits)[number] => item !== undefined,
+          );
+      }
+
+      const loreRefs: RetrievedTraceRef[] = [];
+      const loreLines: string[] = [];
+      if (
+        retrieval.mustIncludeStatus === "relaxed" &&
+        retrieval.mustIncludeTerms.length > 0 &&
+        finalHits.length > 0
+      ) {
+        loreLines.push(formatMustIncludeRelaxedNotice(retrieval.mustIncludeTerms));
+      }
+      for (const { detail, cached, kwic } of finalHits) {
         const summary = cached?.summary || detail.snippet120;
         const aliases =
           cached && cached.aliases.length > 0
             ? `（${cached.aliases.slice(0, 4).join(" / ")}）`
             : "";
-        const kwic =
-          hit.entry.content.includes("{{")
-            ? buildKwicSnippet(
-                detail.content,
-                retrieval.queryTermIdfs,
-                retrieval.mustIncludeTerms,
-              ) || hit.kwicSnippet
-            : hit.kwicSnippet;
         const shortCode = refMap.codeByEntryId.get(detail.id) ?? detail.id;
         const baseLine = `- [lorebook] ${shortCode} | ${detail.title}${aliases} — ${summary}`;
         const formattedLine =
@@ -1247,6 +1298,7 @@ export function createTurnRetrievalSession<TCompiled>(args: {
         model,
         dim,
       ),
+    resolveRerankSlot: () => resolveSlotProvider(args.db, "rerank"),
     memoryDeps: args.memoryDeps,
     ancestryNodeIds,
     outOfWindowTurns,

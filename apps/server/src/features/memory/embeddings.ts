@@ -445,7 +445,7 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
   });
 }
 
-async function fetchJsonWithAbortTimeout(
+export async function fetchJsonWithAbortTimeout(
   url: string,
   init: {
     readonly headers: Record<string, string>;
