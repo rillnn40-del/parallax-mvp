@@ -1,0 +1,679 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: var(--oa-font-sans);
+  --font-serif: var(--oa-font-serif);
+  --font-mono: var(--oa-font-mono);
+
+  --color-canvas: var(--oa-canvas);
+  --color-ink: var(--oa-ink-1);
+
+  --color-oa-canvas: var(--oa-canvas);
+  --color-oa-rail: var(--oa-rail);
+  --color-oa-lift: var(--oa-lift);
+  --color-oa-field: var(--oa-field);
+  --color-oa-fill-soft: var(--oa-fill-soft);
+  --color-oa-fill: var(--oa-fill);
+  --color-oa-fill-strong: var(--oa-fill-strong);
+
+  --color-oa-ink-1: var(--oa-ink-1);
+  --color-oa-ink-2: var(--oa-ink-2);
+  --color-oa-ink-3: var(--oa-ink-3);
+  --color-oa-ink-4: var(--oa-ink-4);
+
+  --color-oa-gold: var(--oa-gold);
+  --color-oa-gold-dim: var(--oa-gold-dim);
+  --color-oa-gold-soft: var(--oa-gold-soft);
+  --color-oa-gold-line: var(--oa-gold-line);
+
+  --color-oa-cyan: var(--oa-cyan);
+  --color-oa-cyan-soft: var(--oa-cyan-soft);
+  --color-oa-cyan-line: var(--oa-cyan-line);
+
+  --color-oa-ok: var(--oa-ok);
+  --color-oa-ok-soft: var(--oa-ok-soft);
+  --color-oa-warn: var(--oa-warn);
+  --color-oa-warn-soft: var(--oa-warn-soft);
+  --color-oa-danger: var(--oa-danger);
+  --color-oa-danger-soft: var(--oa-danger-soft);
+  --color-oa-danger-line: var(--oa-danger-line);
+
+  --text-oa-micro: var(--oa-text-micro);
+  --text-oa-meta: var(--oa-text-meta);
+  --text-oa-ctl: var(--oa-text-ctl);
+  --text-oa-body: var(--oa-text-body);
+  --text-oa-note: var(--oa-text-note);
+  --text-oa-lead: var(--oa-text-lead);
+  --text-oa-input: var(--oa-text-input);
+  --text-oa-prose: var(--oa-text-prose);
+  --text-oa-brand: var(--oa-text-brand);
+  --text-oa-title: var(--oa-text-title);
+}
+
+/* ==========================================================================
+   Observatory Almanac UI — Single Dark Theme Static Tokens
+   Pure neutral obsidian base · Anti-halation ink · Antique brass · Dual-regime
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* 1. Matte charcoal surfaces (tonal elevation over 1px wireframes) */
+  --oa-canvas: #0f0f10;
+  --oa-rail: #171719;
+  --oa-lift: #1d1d1f;
+  --oa-user-turn: rgba(255, 255, 255, 0.036);
+  --oa-field: rgba(255, 255, 255, 0.04);
+  --oa-field-focus: rgba(255, 255, 255, 0.055);
+  --oa-fill-soft: rgba(255, 255, 255, 0.032);
+  --oa-fill: rgba(255, 255, 255, 0.06);
+  --oa-fill-strong: rgba(255, 255, 255, 0.095);
+  --oa-scrim: rgba(0, 0, 0, 0.66);
+
+  /* 2. Hairlines: affordance-first */
+  --oa-rail-line: rgba(255, 255, 255, 0.045);
+  --oa-rule: rgba(255, 255, 255, 0.055);
+  --oa-line-whisper: rgba(255, 255, 255, 0.06);
+  --oa-axis: rgba(255, 255, 255, 0.10);
+  --oa-tick: rgba(255, 255, 255, 0.22);
+  --oa-line-soft: rgba(255, 255, 255, 0.11);
+  --oa-line: rgba(255, 255, 255, 0.14);
+  --oa-line-hover: rgba(255, 255, 255, 0.24);
+
+  /* 3. Four-tier anti-halation neutral ink */
+  --oa-ink-1: #e8e8ea;
+  --oa-ink-2: #aeaeb3;
+  --oa-ink-3: #929299;
+  --oa-ink-4: #69696f;
+
+  /* 4. Primary accent: Stellar Gold (anchored moments only) */
+  --oa-gold: #d6b88a;
+  --oa-gold-dim: #a68b62;
+  --oa-gold-soft: rgba(214, 184, 138, 0.11);
+  --oa-gold-line: rgba(214, 184, 138, 0.32);
+
+  /* 5. Live-engine accent: Orbital Cyan (strictly live/reasoning/telemetry only) */
+  --oa-cyan: #8fb3c4;
+  --oa-cyan-soft: rgba(143, 179, 196, 0.11);
+  --oa-cyan-line: rgba(143, 179, 196, 0.30);
+
+  /* 6. Desaturated semantic statuses */
+  --oa-ok: #7db497;
+  --oa-ok-soft: rgba(125, 180, 151, 0.12);
+  --oa-warn: #d8a76a;
+  --oa-warn-soft: rgba(216, 167, 106, 0.12);
+  --oa-warn-line: rgba(216, 167, 106, 0.34);
+  --oa-danger: #db868c;
+  --oa-danger-soft: rgba(219, 134, 140, 0.12);
+  --oa-danger-line: rgba(219, 134, 140, 0.34);
+
+  /* 7. Primary button polarity */
+  --oa-btn-bg: #e8e8ea;
+  --oa-btn-bg-hover: #f4f4f6;
+  --oa-btn-fg: #0f0f10;
+
+  /* 8. Overlay shadow (exclusively for popovers / dialogs over dark text) */
+  --oa-shadow-float: 0 12px 32px rgba(0, 0, 0, 0.48);
+
+  /* 9. Concentric radius gradient */
+  --oa-r-in: 6px;
+  --oa-r-ctl: 8px;
+  --oa-r-card: 12px;
+  --oa-r-panel: 16px;
+  --oa-r-dock: 20px;
+  --oa-r-pill: 999px;
+
+  /* 10. Fixed z-index scale */
+  --oa-z-base: 1;
+  --oa-z-sticky: 10;
+  --oa-z-fade: 15;
+  --oa-z-float: 22;
+  --oa-z-scrim: 30;
+  --oa-z-sidebar: 40;
+  --oa-z-popover: 50;
+  --oa-z-dialog: 60;
+  --oa-z-toast: 70;
+
+  /* 11. Offline system font stacks (legacy bitmap CJK serif omitted) */
+  --oa-font-sans: ui-sans-serif, system-ui, -apple-system, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --oa-font-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC",
+    "Songti SC", "STZhongsong", "STSong", "FangSong", Georgia, "Times New Roman", serif;
+  --oa-font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono",
+    "SFMono-Regular", Consolas, monospace;
+
+  /* 12. Layout proportions & optical centering */
+  --oa-rail-w: 272px;
+  --oa-rail-half: 136px;
+
+  /* 13. Typography scale (comfortable desktop CJK reading — Scheme A+) */
+  --oa-text-micro: 12px;
+  --oa-text-meta: 13px;
+  --oa-text-ctl: 14px;
+  --oa-text-body: 15px;
+  --oa-text-note: 15px;
+  --oa-text-lead: 16px;
+  --oa-text-input: 17px;
+  --oa-text-prose: 18px;
+  --oa-text-brand: 18px;
+  --oa-text-title: 20px;
+
+  /* 14. Motion profile hooks */
+  --motion-ease-main: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-default: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --motion-duration-press: 120ms;
+  --motion-duration-fast: 140ms;
+  --motion-duration-base: 180ms;
+  --motion-duration-gauge: 380ms;
+
+  --skeleton-base: rgba(255, 255, 255, 0.045);
+  --skeleton-highlight: rgba(255, 255, 255, 0.095);
+  --track-off: rgba(255, 255, 255, 0.10);
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    background-color: var(--oa-canvas);
+    color: var(--oa-ink-1);
+    font-family: var(--oa-font-sans);
+    font-size: var(--oa-text-body);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #root {
+    height: 100%;
+  }
+
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
+
+  button,
+  a,
+  select,
+  summary,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"] {
+    touch-action: manipulation;
+  }
+
+  /* Explicit native <select> option colors for Windows dark mode */
+  select,
+  select option {
+    background-color: var(--oa-lift);
+    color: var(--oa-ink-1);
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  :focus-visible {
+    outline: 1.5px solid var(--oa-gold);
+    outline-offset: 2px;
+  }
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+/* ==========================================================================
+   Shell & Wide-Screen Optical Centering
+   ========================================================================== */
+
+.oa-shell {
+  --oa-rail-w: 272px;
+  --oa-rail-half: 136px;
+  display: flex;
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  background-color: var(--oa-canvas);
+  color: var(--oa-ink-1);
+  position: relative;
+}
+
+.oa-shell[data-rail-collapsed="true"] {
+  --oa-rail-half: 0px;
+}
+
+.oa-rail {
+  width: var(--oa-rail-w);
+  flex-shrink: 0;
+  height: 100%;
+  background-color: var(--oa-rail);
+  z-index: var(--oa-z-sidebar);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-top: max(16px, env(safe-area-inset-top));
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: 12px;
+}
+
+.oa-shell[data-rail-collapsed="true"] .oa-rail {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .oa-shell {
+    --oa-rail-half: 0px;
+  }
+
+  .oa-rail {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    box-shadow: var(--oa-shadow-float);
+    transition-property: transform;
+    transition-duration: var(--motion-duration-base);
+    transition-timing-function: var(--motion-ease-main);
+    transform: translate3d(-100%, 0, 0);
+  }
+
+  .oa-shell[data-rail-collapsed="true"] .oa-rail {
+    display: flex;
+    transform: translate3d(-100%, 0, 0);
+    pointer-events: none;
+  }
+
+  .oa-shell[data-rail-mobile-open="true"] .oa-rail {
+    display: flex;
+    transform: translate3d(0, 0, 0);
+    pointer-events: auto;
+  }
+}
+
+.oa-optical-col {
+  width: 100%;
+  max-width: var(--_col-w, 980px);
+  margin-left: calc(
+    (100% - min(100%, var(--_col-w, 980px))) * 0.5 -
+      min(var(--oa-rail-half), (100% - min(100%, var(--_col-w, 980px))) * 0.36)
+  );
+  margin-right: auto;
+}
+
+.oa-col {
+  --_col-w: 980px;
+}
+
+.oa-col-wide {
+  --_col-w: 1180px;
+}
+
+.oa-expand-rail-anchor {
+  position: absolute;
+  top: max(19px, calc(env(safe-area-inset-top) + 3px));
+  left: max(16px, env(safe-area-inset-left));
+  z-index: var(--oa-z-float);
+}
+
+/* On viewports >= 1120px (>= 1320px wide), the rail toggle rests in the left gutter with 0px title shift. */
+@media (max-width: 1119px) {
+  .oa-shell[data-rail-collapsed="true"] .oa-stage-header {
+    padding-left: max(60px, calc(env(safe-area-inset-left) + 56px));
+  }
+}
+
+@media (max-width: 1319px) {
+  .oa-shell[data-rail-collapsed="true"] .oa-stage-header[data-wide="true"] {
+    padding-left: max(60px, calc(env(safe-area-inset-left) + 56px));
+  }
+}
+
+@media (max-width: 900px) {
+  .oa-stage-header {
+    padding-left: max(60px, calc(env(safe-area-inset-left) + 56px));
+  }
+}
+
+/* ==========================================================================
+   Three Typographic Voices (Dialogue / Narration / Inner Thought)
+   ========================================================================== */
+
+.oa-voice-dialogue {
+  font-family: var(--oa-font-sans);
+  color: var(--oa-ink-1);
+  font-style: normal;
+  font-weight: 400;
+  text-wrap: pretty;
+}
+
+.oa-voice-narration {
+  font-family: var(--oa-font-serif);
+  color: var(--oa-ink-2);
+  font-size: var(--oa-text-prose);
+  line-height: 1.88;
+  letter-spacing: 0.01em;
+  text-wrap: pretty;
+}
+
+.oa-voice-thought {
+  font-family: var(--oa-font-serif);
+  font-style: normal;
+  color: var(--oa-ink-2);
+  opacity: 0.84;
+  letter-spacing: 0.01em;
+  text-wrap: pretty;
+}
+
+.oa-tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.oa-top-fade {
+  background: linear-gradient(to bottom, var(--oa-canvas), transparent);
+}
+
+.oa-dock-fade {
+  background: linear-gradient(to bottom, transparent, var(--oa-canvas));
+}
+
+/* ==========================================================================
+   Preserved Landing Showcase Transition (required by read-only LandingShowcase)
+   ========================================================================== */
+
+.parallax-fade-enter {
+  transition-property: opacity, transform;
+  transition-duration: var(--motion-duration-base);
+  transition-timing-function: var(--motion-ease-default);
+}
+
+/* ==========================================================================
+   Compositor-Only Motion Primitives (strictly opacity & transform)
+   ========================================================================== */
+
+@keyframes oa-stage-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+}
+
+.oa-stage-enter {
+  animation: oa-stage-in 160ms var(--motion-ease-main) backwards;
+}
+
+@keyframes oa-pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.oa-pulse-dot {
+  animation: oa-pulse-dot 1.8s ease-in-out infinite;
+}
+
+/* 150ms delayed skeleton (never flashes on fast queries) */
+@keyframes oa-skeleton-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes oa-skeleton-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.oa-skeleton {
+  opacity: 0;
+  background-color: var(--skeleton-highlight);
+  border-radius: var(--oa-r-ctl);
+  animation:
+    oa-skeleton-reveal 160ms var(--motion-ease-main) 150ms forwards,
+    oa-skeleton-breathe 1.6s linear 310ms infinite;
+}
+
+/* scaleX compositor progress meter */
+.oa-meter-track {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--track-off);
+  border-radius: var(--oa-r-pill);
+}
+
+.oa-meter-fill {
+  position: absolute;
+  inset: 0;
+  background-color: currentColor;
+  transform-origin: left center;
+  transition-property: transform;
+  transition-duration: var(--motion-duration-gauge);
+  transition-timing-function: var(--motion-ease-main);
+}
+
+/* Memory -> Chat single gold highlight flash (1.2s, plays once, compositor-only) */
+@keyframes oa-node-flash {
+  0% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.oa-turn-flash {
+  position: relative;
+}
+
+.oa-turn-flash::before {
+  content: "";
+  position: absolute;
+  inset: -6px -12px;
+  border-radius: var(--oa-r-card);
+  border-left: 2px solid var(--oa-gold);
+  background-color: var(--oa-gold-soft);
+  pointer-events: none;
+  opacity: 0;
+  animation: oa-node-flash 1.2s var(--motion-ease-main) 1 forwards;
+}
+
+/* Orbital gauge arc transition (only on actual numeric delta) */
+.oa-gauge-arc {
+  transition-property: stroke-dashoffset;
+  transition-duration: var(--motion-duration-gauge);
+  transition-timing-function: var(--motion-ease-main);
+}
+
+/* Base UI overlay compositor transitions */
+.oa-dialog-backdrop {
+  transition-property: opacity;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: var(--motion-ease-default);
+}
+.oa-dialog-backdrop[data-starting-style],
+.oa-dialog-backdrop[data-ending-style] {
+  opacity: 0;
+}
+
+.oa-dialog-popup {
+  transition-property: opacity, transform;
+  transition-duration: var(--motion-duration-base);
+  transition-timing-function: var(--motion-ease-main);
+}
+.oa-dialog-popup[data-starting-style],
+.oa-dialog-popup[data-ending-style] {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0) scale(0.97);
+}
+
+.oa-menu-popup {
+  transition-property: opacity, transform;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: var(--motion-ease-main);
+}
+.oa-menu-popup[data-starting-style],
+.oa-menu-popup[data-ending-style] {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0) scale(0.97);
+}
+
+.oa-tooltip-popup {
+  transition-property: opacity, transform;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: var(--motion-ease-main);
+}
+.oa-tooltip-popup[data-starting-style],
+.oa-tooltip-popup[data-ending-style] {
+  opacity: 0;
+  transform: translate3d(0, 2px, 0) scale(0.98);
+}
+
+.oa-combobox-popup {
+  transition-property: opacity, transform;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: var(--motion-ease-main);
+}
+.oa-combobox-popup[data-starting-style],
+.oa-combobox-popup[data-ending-style] {
+  opacity: 0;
+  transform: translate3d(0, -3px, 0) scale(0.99);
+}
+
+.oa-toast-root {
+  transition-property: opacity, transform;
+  transition-duration: 160ms;
+  transition-timing-function: var(--motion-ease-main);
+}
+.oa-toast-root[data-starting-style] {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+}
+.oa-toast-root[data-ending-style] {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0);
+  transition-duration: 120ms;
+  transition-timing-function: var(--motion-ease-exit);
+}
+
+.oa-collapsible-panel {
+  transition-property: opacity, transform;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: var(--motion-ease-default);
+}
+.oa-collapsible-panel[data-starting-style],
+.oa-collapsible-panel[data-ending-style] {
+  opacity: 0;
+  transform: translate3d(0, -2px, 0);
+}
+
+@keyframes oa-dirty-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+}
+
+.oa-dirty-bar {
+  animation: oa-dirty-in 160ms var(--motion-ease-main) backwards;
+}
+
+/* Hover-revealed actions become permanently visible with >= 40x40px targets on touch */
+.oa-hover-reveal {
+  opacity: 0;
+  transition-property: opacity;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: var(--motion-ease-default);
+}
+
+.group:hover .oa-hover-reveal,
+.group:focus-within .oa-hover-reveal,
+.oa-hover-reveal[data-always-visible="true"],
+.oa-hover-reveal:focus-visible,
+.oa-hover-reveal[aria-expanded="true"] {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .oa-hover-reveal {
+    opacity: 1;
+  }
+
+  .oa-touch-target {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+/* ==========================================================================
+   Reduced Motion (zero animations & transitions across all layers)
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+
+  .oa-pulse-dot {
+    animation: none !important;
+    opacity: 0.9;
+  }
+
+  .oa-skeleton {
+    animation: none !important;
+    opacity: 0.6;
+  }
+}

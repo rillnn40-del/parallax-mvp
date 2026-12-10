@@ -1,0 +1,25 @@
+# Dependencies & build outputs (root-anchored where appropriate)
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local runtime state & SQLite WAL artifacts
+/data/
+/apps/server/data/
+*.db
+*.sqlite
+*.sqlite3
+*-wal
+*-shm
+
+# Secrets & local environment overrides
+.env
+.env.*
+!.env.example
+
+# E2E & OS transient files
+/playwright-report/
+/test-results/
+.DS_Store
+Thumbs.db

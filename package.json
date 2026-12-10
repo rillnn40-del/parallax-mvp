@@ -1,0 +1,25 @@
+{
+  "name": "parallax-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=22.19.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @parallax/server --filter @parallax/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "oxlint --deny-warnings apps packages",
+    "test": "vitest run",
+    "verify": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1"
+  },
+  "devDependencies": {
+    "happy-dom": "^21.0.4",
+    "oxlint": "^1.96.0",
+    "typescript": "~7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

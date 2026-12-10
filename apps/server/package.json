@@ -1,0 +1,35 @@
+{
+  "name": "@parallax/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./app": "./src/app.ts"
+  },
+  "scripts": {
+    "dev": "node src/index.ts --dev",
+    "dev:watch": "node --watch-path=src src/index.ts --dev",
+    "start": "node src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@hono/node-server": "^2.1.11",
+    "@parallax/shared": "workspace:*",
+    "better-sqlite3": "^13.2.0",
+    "hono": "^4.13.23",
+    "jsonrepair": "3.15.0",
+    "png-chunk-text": "^1.0.0",
+    "png-chunks-extract": "^1.0.0",
+    "re2js": "^2.10.0",
+    "sqlite-vec": "^0.1.9",
+    "undici": "^8.14.1",
+    "valibot": "^1.6.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.19.0"
+  }
+}

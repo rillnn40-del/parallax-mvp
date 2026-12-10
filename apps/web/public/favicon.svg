@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Observatory Almanac Favicon: obsidian tile + tilted Keplerian brass ring + shadow nucleus + 4 ticks -->
+  <rect width="64" height="64" rx="16" fill="#0b0b0c"/>
+  <path d="M32 8V14M32 50V56M8 32H14M50 32H56"
+        stroke="#d6b88a" stroke-opacity="0.45" stroke-width="3" stroke-linecap="round"/>
+  <ellipse cx="32" cy="32" rx="22" ry="9" transform="rotate(-28 32 32)"
+           fill="none" stroke="#d6b88a" stroke-width="3.5"/>
+  <circle cx="32" cy="32" r="9" fill="#0b0b0c" stroke="#e8e8ea" stroke-width="3"/>
+  <circle cx="32" cy="32" r="3" fill="#d6b88a"/>
+</svg>
