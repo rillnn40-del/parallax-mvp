@@ -56,16 +56,16 @@ const CAMERA = {
 } as const;
 
 const DISTANCE_START = 15.8;
-const DISTANCE_MIN = 4.0;
+const DISTANCE_MIN = 3.8;
 const DISTANCE_MAX = 36;
 const DISTANCE_NEAR = 5;
 const DISTANCE_FAR = 34;
-const CLOSE_START = 4.2;
+const CLOSE_START = 3.9;
 const CLOSE_END = 12;
-const GLOW_FADE_NEAR = 5.5;
+const GLOW_FADE_NEAR = 5.2;
 const GLOW_FADE_FAR = 13.5;
 const REVEAL_FAR = 14.5;
-const REVEAL_NEAR = 6.2;
+const REVEAL_NEAR = 5.8;
 const POLAR_MIN = 0.28;
 const POLAR_MAX = 2.62;
 const WHEEL_GAIN = 0.00085;

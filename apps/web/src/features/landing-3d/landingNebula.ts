@@ -49,9 +49,9 @@ const RING_SPECS: readonly {
   readonly size: number;
   readonly palette: readonly KeplerTint[];
 }[] = [
-  // Hero A — luminous ice-sapphire inner ring
+  // Hero A — luminous ice-sapphire inner ring (clears the singularity accretion disk)
   {
-    radius: 1.95,
+    radius: 2.28,
     width: 0.11,
     inclination: 0.3,
     node: 0.2,
@@ -64,7 +64,7 @@ const RING_SPECS: readonly {
   },
   // The single violet accent — twilight indigo-violet arc
   {
-    radius: 2.65,
+    radius: 2.9,
     width: 0.14,
     inclination: -0.44,
     node: 1.4,
@@ -172,7 +172,7 @@ const NUCLEUS_LAYER: KeplerLayer = {
 
 const DISK_LAYER: KeplerLayer = {
   count: 32_000,
-  radiusMin: 1.35,
+  radiusMin: 1.9,
   radiusMax: 6.9,
   radialBias: 0.85,
   inclination: 0.06,
@@ -312,8 +312,8 @@ export function createLandingNebula(): KeplerField {
     kepler: 0.9,
     softening: 0.5,
     patternSpeed: 0.09,
-    nearFadeStart: 1.4,
-    nearFadeEnd: 3.4,
+    nearFadeStart: 1.2,
+    nearFadeEnd: 2.9,
     heatRadius: 1.6,
     near: 1.5,
     far: 30,

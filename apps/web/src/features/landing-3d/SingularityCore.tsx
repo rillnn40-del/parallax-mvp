@@ -24,11 +24,11 @@ import { GLSL_FBM } from "../memory-3d/viewport/glsl.ts";
  */
 
 /** Bounding sphere radius that contains the whole gravitational field. */
-const BOUND_RADIUS = 3.4;
+const BOUND_RADIUS = 2.6;
 /** Schwarzschild radius; the visual shadow is ~2.6 * RS. */
-const SCHWARZSCHILD = 0.24;
+const SCHWARZSCHILD = 0.2;
 /** Radius of the depth-only mask hugging the shadow. */
-const HORIZON_MASK_RADIUS = 0.58;
+const HORIZON_MASK_RADIUS = 0.48;
 
 const SINGULARITY_VERTEX = /* glsl */ `
 varying vec3 vWorldPos;
@@ -50,8 +50,8 @@ ${GLSL_FBM}
 
 const float BOUND = ${BOUND_RADIUS.toFixed(2)};
 const float RS = ${SCHWARZSCHILD.toFixed(3)};
-const float DISK_IN = 0.66;
-const float DISK_OUT = 2.35;
+const float DISK_IN = 0.55;
+const float DISK_OUT = 1.65;
 const float TILT_X = 0.06;
 const float TILT_Z = 0.06;
 
@@ -123,7 +123,7 @@ void main() {
 
     // Pseudo-relativistic Schwarzschild deflection with an adaptive step that
     // shrinks towards the photon sphere.
-    float dt = clamp((r - RS) * 0.20, 0.032, 0.24);
+    float dt = clamp((r - RS) * 0.20, 0.026, 0.20);
     vec3 hv = cross(p, dir);
     float h2 = dot(hv, hv);
     vec3 acc = -1.5 * RS * h2 * normalize(p) / pow(r, 4.0);
@@ -131,7 +131,7 @@ void main() {
     dir = normalize(dir + acc * dt);
     p = prev + dir * dt;
 
-    glow += dt * exp(-r * 2.4);
+    glow += dt * exp(-r * 2.8);
 
     // Exact equatorial crossing: interpolate the plane hit instead of slicing
     // the disk with a thickness test, which would alias badly.
@@ -145,10 +145,10 @@ void main() {
           // noise into trailing spiral filaments.
           float omega = 1.25 * pow(hitR, -1.5);
           float phase = atan(hitPos.z, hitPos.x) - uTime * omega + 2.6 * log(hitR);
-          vec3 q = vec3(cos(phase), sin(phase), 0.0) * 1.7 + vec3(0.0, 0.0, hitR * 2.4);
+          vec3 q = vec3(cos(phase), sin(phase), 0.0) * 1.7 + vec3(0.0, 0.0, hitR * 2.9);
           float n = fbm(q) * 0.65 + fbm(q * 2.6 + 4.3) * 0.35;
-          float radial = smoothstep(DISK_IN, DISK_IN + 0.26, hitR)
-            * (1.0 - smoothstep(DISK_OUT - 0.5, DISK_OUT, hitR));
+          float radial = smoothstep(DISK_IN, DISK_IN + 0.22, hitR)
+            * (1.0 - smoothstep(DISK_OUT - 0.42, DISK_OUT, hitR));
           float dens = radial * (0.25 + 1.1 * smoothstep(0.3, 0.78, n));
 
           // Relativistic Doppler beaming: the side spinning towards the lens
@@ -182,10 +182,10 @@ void main() {
     // Asymmetric, radially feathered photon ring in place of a uniform hard edge.
     float beamBias = smoothstep(-0.85, 0.85, photonBeam);
     float radialDist = max(minR - 1.50 * RS, 0.0);
-    float dCore = (minR - 1.515 * RS) / 0.056;
+    float dCore = (minR - 1.515 * RS) / 0.048;
     float ringCore = exp(-dCore * dCore) * mix(0.42, 1.05, beamBias);
-    float ringFeather = exp(-radialDist / 0.145) * mix(0.18, 0.42, beamBias);
-    float outerMist = exp(-radialDist / 0.36) * 0.10;
+    float ringFeather = exp(-radialDist / 0.125) * mix(0.18, 0.42, beamBias);
+    float outerMist = exp(-radialDist / 0.30) * 0.10;
     vec3 ringTint = mix(vec3(1.0, 0.90, 0.74), vec3(0.74, 0.92, 1.0), beamBias * 0.72);
     color += ringTint * (ringCore + ringFeather) + haloTint * outerMist;
     a = max(a, clamp(ringCore * 0.92 + ringFeather + outerMist, 0.0, 1.0));
