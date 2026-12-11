@@ -1,6 +1,7 @@
 # Dependencies & build outputs (root-anchored where appropriate)
 node_modules/
 dist/
+/dist-portable/
 coverage/
 *.tsbuildinfo
 

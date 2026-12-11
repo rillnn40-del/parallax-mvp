@@ -64,7 +64,16 @@ flowchart LR
 
 ## 快速开始
 
-### 1. 本地常驻运行（单进程内嵌生产构建）
+### 1. 下载便携包直接运行（Windows / Linux，免装 Node.js）
+
+从 [GitHub Releases](https://github.com/rillnn40-del/parallax-mvp/releases)（或在 Actions 的 `Release Portable Bundles` 产物中）下载对应平台的便携包，**已内置官方 Node 22 运行时、前后端生产产物与预编译 SQLite 扩展**，解压即用：
+
+- **Windows（`parallax-v*-win-x64.zip`）**：解压后双击 `start-parallax.bat` 启动，就绪后自动打开浏览器进入 `http://127.0.0.1:3001/app`（也支持 PowerShell 传参 `.\start-parallax.ps1 -Port 3101 -NoBrowser`）。
+- **Linux（`parallax-v*-linux-x64.tar.gz`）**：解压后在目录内运行 `./start-parallax.sh`，浏览器访问 `http://127.0.0.1:3001/app`。
+
+> 便携版所有数据默认保存在解压目录的 `data/parallax.db`（可复制 `.env.example` 为 `.env` 自定义端口或 `PARALLAX_DATA_DIR`）。后续升级新版本时，**只需保留 `data/` 与 `.env`，替换其余程序文件即可**。
+
+### 2. 从源码本地常驻运行（单进程内嵌生产构建）
 
 构建完成后，服务端会自动托管 `apps/web/dist` 并启用严格 CSP，只需运行单个 Node 进程：
 
@@ -82,9 +91,9 @@ pnpm build
 pnpm start
 ```
 
-启动后访问工作台 `http://127.0.0.1:3001/app`（访问 `/` 为 3D 展示页；如需将数据库独立存放在仓库之外，在 `.env` 或环境变量中设置 `PARALLAX_DATA_DIR` 即可）。
+启动后访问工作台 `http://127.0.0.1:3001/app`（访问 `/` 为 3D 展示页；如需将数据库独立存放在仓库之外，在 `.env` 或环境变量中设置 `PARALLAX_DATA_DIR` 即可）。如需在本地自行打包当前平台的便携版压缩包，可执行 `pnpm build:portable`（输出至 `dist-portable/` 并自动执行洁净室冒烟校验）。
 
-### 2. 开发模式（前后端热重载）
+### 3. 开发模式（前后端热重载）
 
 ```bash
 pnpm install
@@ -147,7 +156,10 @@ pnpm check:build
 
 其中 `pnpm check:build` 会执行 3D 源码边界与首屏零 Three.js 分包校验，并在临时数据目录启动内嵌生产服务，实测 `/api/healthz` 与 `/app` 严格 CSP 响应。
 
-GitHub Actions 工作流（[.github/workflows/ci.yml](./.github/workflows/ci.yml)）在每次推送 `main` 或发起 PR 时，会自动在 **`ubuntu-latest`（Linux）** 与 **`windows-latest`（Windows）** 双平台并行跑通完整前后端编译、原生 SQLite 绑定测试与内嵌生产服务冒烟检查。
+GitHub Actions 提供两条双平台（`ubuntu-latest` + `windows-latest`）自动化流水线：
+
+- **持续集成**（[.github/workflows/ci.yml](./.github/workflows/ci.yml)）：推送 `main` 或发起 PR 时自动执行全仓类型检查、零警告 Lint、460+ 单元测试、前后端构建、3D 分包隔离校验与内嵌生产服务冒烟检查。
+- **双端便携发版**（[.github/workflows/release.yml](./.github/workflows/release.yml)）：推送 `v*` 版本标签或在 Actions 页面手动触发时，在 Linux 与 Windows 并行组装内置 Node 22 的免环境便携包、执行解压后屏蔽系统 PATH 的洁净室启动验证，并在标签推送时自动发布 GitHub Release 与 `SHA256SUMS.txt`。
 
 在 Windows PowerShell 5.1 下也可直接执行一键本地验证脚本：
 

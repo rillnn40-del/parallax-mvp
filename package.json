@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "pnpm --parallel --filter @parallax/server --filter @parallax/web dev",
     "build": "pnpm -r build",
+    "build:portable": "node scripts/build-portable.mjs",
     "start": "pnpm --filter @parallax/server start",
     "typecheck": "pnpm -r typecheck",
     "lint": "oxlint --deny-warnings apps packages",
