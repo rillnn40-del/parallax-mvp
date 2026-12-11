@@ -56,6 +56,10 @@ const SENTENCE_BOUNDARY_RE = /[。！？；.!?;:\n]/u;
 
 const zhWordSegmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
 const vectorArrayCache = new WeakMap<readonly number[], Float32Array>();
+const entryContentDigestCache = new WeakMap<
+  LorebookEntryDto,
+  { readonly rawContent: string; readonly trimmedLen: number; readonly digest: string }
+>();
 const snapshotCache = new Map<string, CompiledCorpusSnapshot>();
 
 export interface Bm25fQueryToken {
@@ -158,23 +162,24 @@ function compareCodePoints(a: string, b: string): number {
 }
 
 /**
- * Checks whether either code point of a `b:` bigram appears as a standalone single-char
+ * Counts how many endpoints (0, 1, or 2) of a `b:` bigram appear as a standalone single-char
  * `w:` segment in more than `MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO` of documents (e.g.
  * grammatical glue particles like "的"/"了"/"在"), reusing the compiled `df` table.
  */
-function hasHighDfBigramEndpoint(
+function countHighDfBigramEndpoints(
   bigramKey: string,
   df: ReadonlyMap<string, number>,
   docCount: number,
-): boolean {
+): 0 | 1 | 2 {
   const chars = Array.from(bigramKey.slice(2));
   if (chars.length !== 2) {
-    return false;
+    return 0;
   }
-  return (
-    (df.get(`w:${chars[0]!}`) ?? 0) / docCount > MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO ||
-    (df.get(`w:${chars[1]!}`) ?? 0) / docCount > MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO
-  );
+  const leftHigh =
+    (df.get(`w:${chars[0]!}`) ?? 0) / docCount > MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO;
+  const rightHigh =
+    (df.get(`w:${chars[1]!}`) ?? 0) / docCount > MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO;
+  return leftHigh && rightHigh ? 2 : leftHigh || rightHigh ? 1 : 0;
 }
 
 function addDocumentFieldTokens(
@@ -233,20 +238,22 @@ function addDocumentFieldTokens(
   return length;
 }
 
-/**
- * Tokenizes a retrieval query using Node's built-in ICU `Intl.Segmenter("zh-CN")`,
- * preserving standalone single-character CJK names and optional contiguous CJK bigrams.
- */
-export function tokenizeQueryForBm25f(
+function tokenizeQueryWithClauses(
   queryText: string,
   includeCjkSubgrams = DEFAULT_INCLUDE_CJK_SUBGRAMS,
-): Bm25fQueryToken[] {
+): {
+  readonly tokens: Bm25fQueryToken[];
+  readonly clauseTokenKeys: readonly (readonly string[])[];
+} {
   const norm = normalizeText(queryText).trim();
   if (norm.length === 0) {
-    return [];
+    return { tokens: [], clauseTokenKeys: [] };
   }
   const weights = new Map<string, { weight: number; strong: boolean }>();
+  const clauseTokenKeys: string[][] = [];
+  let activeClauseKeys: Set<string> | null = null;
   const setMaxWeight = (key: string, weight: number, strong: boolean): void => {
+    activeClauseKeys?.add(key);
     const prev = weights.get(key);
     if (prev === undefined) {
       weights.set(key, { weight, strong });
@@ -262,11 +269,14 @@ export function tokenizeQueryForBm25f(
     if (clause.length === 0) {
       continue;
     }
+    const currentClauseKeys = new Set<string>();
+    activeClauseKeys = currentClauseKeys;
     const clauseChars = Array.from(clause);
     const isStandaloneSingleCjk =
       clauseChars.length === 1 && CJK_CHAR_RE.test(clause);
     if (isStandaloneSingleCjk) {
       setMaxWeight(`w:${clause}`, EXACT_SINGLE_CJK_WEIGHT, true);
+      clauseTokenKeys.push(Array.from(currentClauseKeys));
       continue;
     }
     const multiCharCjkSpans: Array<{
@@ -333,7 +343,11 @@ export function tokenizeQueryForBm25f(
         match = CJK_RUN_RE.exec(clause);
       }
     }
+    if (currentClauseKeys.size > 0) {
+      clauseTokenKeys.push(Array.from(currentClauseKeys));
+    }
   }
+  activeClauseKeys = null;
 
   // Emit adjacent non-CJK word pairs (`p:<w1> <w2>`) across horizontal whitespace/hyphens
   // without crossing punctuation or line breaks, mirroring cross-word CJK bigram refinement.
@@ -360,11 +374,25 @@ export function tokenizeQueryForBm25f(
     }
   }
 
-  return Array.from(weights.entries(), ([key, info]) => ({
-    key,
-    weight: info.weight,
-    canTriggerStandalone: info.strong,
-  }));
+  return {
+    tokens: Array.from(weights.entries(), ([key, info]) => ({
+      key,
+      weight: info.weight,
+      canTriggerStandalone: info.strong,
+    })),
+    clauseTokenKeys,
+  };
+}
+
+/**
+ * Tokenizes a retrieval query using Node's built-in ICU `Intl.Segmenter("zh-CN")`,
+ * preserving standalone single-character CJK names and optional contiguous CJK bigrams.
+ */
+export function tokenizeQueryForBm25f(
+  queryText: string,
+  includeCjkSubgrams = DEFAULT_INCLUDE_CJK_SUBGRAMS,
+): Bm25fQueryToken[] {
+  return tokenizeQueryWithClauses(queryText, includeCjkSubgrams).tokens;
 }
 
 export function normalizeMustIncludeTerms(
@@ -431,38 +459,72 @@ function buildDeduplicatedAliasText(
   return values.join("\n");
 }
 
+function getEntryContentDigest(entry: LorebookEntryDto): {
+  readonly trimmedLen: number;
+  readonly digest: string;
+} {
+  const cached = entryContentDigestCache.get(entry);
+  if (cached !== undefined && cached.rawContent === entry.content) {
+    return cached;
+  }
+  const trimmed = entry.content.trim();
+  const digest =
+    trimmed.length > 0
+      ? createHash("sha256").update(trimmed, "utf16le").digest("hex")
+      : "";
+  const record = {
+    rawContent: entry.content,
+    trimmedLen: trimmed.length,
+    digest,
+  };
+  entryContentDigestCache.set(entry, record);
+  return record;
+}
+
 function computeSnapshotKey(
   books: readonly LorebookDto[],
   enrichedIndex: EnrichedLoreIndexFile | undefined,
   includeCjkSubgrams: boolean,
 ): string {
   const hash = createHash("sha256");
-  hash.update(includeCjkSubgrams ? "v2:sub:1\n" : "v2:sub:0\n");
+  hash.update(includeCjkSubgrams ? "v3:sub:1\0" : "v3:sub:0\0");
   const sortedBooks = books
     .filter((b) => b.enabled)
     .toSorted((a, b) => compareCodePoints(a.id, b.id));
   for (const book of sortedBooks) {
     hash.update(
-      `B:${book.id}:${String(book.version)}:${String(book.updatedAtMs)}\n`,
+      `B\0${book.id}\0${String(book.version)}\0${String(book.updatedAtMs)}\0`,
     );
     for (const entry of book.entries) {
       if (!entry.enabled) {
         continue;
       }
-      const trimmed = entry.content.trim();
-      if (trimmed.length === 0) {
+      const { trimmedLen, digest } = getEntryContentDigest(entry);
+      if (trimmedLen === 0) {
         continue;
       }
       const rec = enrichedIndex?.entries[entry.id];
       hash.update(
-        `E:${entry.id}:${String(entry.updatedAtMs)}:${entry.name}:${entry.keys.join(",")}:${entry.secondaryKeys.join(",")}:${String(trimmed.length)}:${trimmed.slice(0, 24)}:${trimmed.slice(-24)}`,
+        `E\0${entry.id}\0${String(entry.updatedAtMs)}\0${entry.name}\0${String(entry.keys.length)}\0`,
       );
+      for (const k of entry.keys) {
+        hash.update(`${k}\0`);
+      }
+      hash.update(`${String(entry.secondaryKeys.length)}\0`);
+      for (const k of entry.secondaryKeys) {
+        hash.update(`${k}\0`);
+      }
+      hash.update(`${String(trimmedLen)}\0${digest}\0`);
       if (rec) {
         hash.update(
-          `:R:${rec.contentHash}:${String(rec.updatedAtMs)}:${rec.title}:${rec.aliases.join(",")}:${rec.summary}`,
+          `R\0${rec.contentHash}\0${String(rec.updatedAtMs)}\0${rec.title}\0${String(rec.aliases.length)}\0`,
         );
+        for (const alias of rec.aliases) {
+          hash.update(`${alias}\0`);
+        }
+        hash.update(`${rec.summary}\0`);
       }
-      hash.update("\n");
+      hash.update("\x1e");
     }
   }
   return hash.digest("hex");
@@ -628,6 +690,7 @@ function accumulateWeightedFieldTf(
 function computeBm25fScores(
   snapshot: CompiledCorpusSnapshot,
   queryTokens: readonly Bm25fQueryToken[],
+  clauseTokenKeys: readonly (readonly string[])[],
   isEligible: (docIdx: number) => boolean,
 ): {
   readonly scores: Map<number, number>;
@@ -647,6 +710,47 @@ function computeBm25fScores(
 
   const pseudoTf = new Map<number, number>();
   const n = snapshot.docCount;
+
+  // Per-clause fallback: if endpoint DF gating demotes *every* strong token in a clause
+  // (e.g. an OOV proper noun whose middle character is domain-frequent in long documents),
+  // restore rare bigrams in that clause whose other endpoint is not high-DF.
+  // Checking structural survival before skipping df === 0 ensures nonexistent prefixes
+  // like "阿卡莎的剑" never promote a trailing glue bigram ("的剑").
+  const promotedFallbackBigrams = new Set<string>();
+  if (n >= MIN_CORPUS_FOR_BIGRAM_DF_GATE) {
+    const tokenByKey = new Map(queryTokens.map((t) => [t.key, t]));
+    for (const clauseKeys of clauseTokenKeys) {
+      let hasUndemotedStrong = false;
+      const fallbackCandidates: string[] = [];
+      for (const key of clauseKeys) {
+        const token = tokenByKey.get(key);
+        if (!token || !token.canTriggerStandalone) {
+          continue;
+        }
+        if (!key.startsWith("b:")) {
+          hasUndemotedStrong = true;
+          break;
+        }
+        const docFreq = snapshot.df.get(key) ?? 0;
+        if (docFreq / n > MAX_STRONG_BIGRAM_DF_RATIO) {
+          continue;
+        }
+        const highEndpoints = countHighDfBigramEndpoints(key, snapshot.df, n);
+        if (highEndpoints === 0) {
+          hasUndemotedStrong = true;
+          break;
+        }
+        if (highEndpoints === 1) {
+          fallbackCandidates.push(key);
+        }
+      }
+      if (!hasUndemotedStrong) {
+        for (const key of fallbackCandidates) {
+          promotedFallbackBigrams.add(key);
+        }
+      }
+    }
+  }
 
   for (const token of queryTokens) {
     const docFreq = snapshot.df.get(token.key) ?? 0;
@@ -701,7 +805,8 @@ function computeBm25fScores(
       (!isSubgram ||
         n < MIN_CORPUS_FOR_BIGRAM_DF_GATE ||
         (docFreq / n <= MAX_STRONG_BIGRAM_DF_RATIO &&
-          !hasHighDfBigramEndpoint(token.key, snapshot.df, n)));
+          (countHighDfBigramEndpoints(token.key, snapshot.df, n) === 0 ||
+            promotedFallbackBigrams.has(token.key))));
     for (const [docIdx, tfHat] of pseudoTf) {
       if (canTriggerStandalone) {
         strongDocIds.add(docIdx);
@@ -1096,14 +1201,17 @@ export function retrieveLorebooksBm25f(
     return !options.mutedIds?.has(entryId) && !options.excludeIds?.has(entryId);
   };
 
-  const queryTokens = tokenizeQueryForBm25f(cleanQuery, includeCjkSubgrams);
+  const { tokens: queryTokens, clauseTokenKeys } = tokenizeQueryWithClauses(
+    cleanQuery,
+    includeCjkSubgrams,
+  );
   const {
     scores: bm25Scores,
     strongDocIds,
     wordDocIds,
     subgramDocIds,
     termIdfs,
-  } = computeBm25fScores(snapshot, queryTokens, isEligible);
+  } = computeBm25fScores(snapshot, queryTokens, clauseTokenKeys, isEligible);
 
   const cosines = new Map<number, number>();
   let topCosine: number | null = null;
@@ -1224,6 +1332,13 @@ export function retrieveLorebooksBm25f(
         continue;
       }
       if (lexicalMode === "rerank_only" && !cosines.has(docIdx)) {
+        continue;
+      }
+      if (
+        cleanQuery.length > 0 &&
+        lexicalMode !== "rerank_only" &&
+        !qualifiesLexically(docIdx)
+      ) {
         continue;
       }
       if (docMatchesAllTerms(snapshot.docs[docIdx]!, normMustTerms)) {

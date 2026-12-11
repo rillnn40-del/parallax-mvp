@@ -550,6 +550,32 @@ describe("S2 hybrid lorebook search, degradation, and shared query embedding", (
       expect(shortHit.hits.map((h) => h.id)).toEqual([drumstickEntry.id]);
       expect(shortHit.hits[0]?.matchedBy).toContain("substring");
 
+      // 3b. Active short query (<= 4 chars) with ZERO lexical hits falls back to remote vector embedding
+      // and accepts moderate-cosine semantic matches (>= 0.38, previously killed by hardcoded 0.52 floor).
+      httpCalls = 0;
+      queryVec = [0.45, 0, 0, Math.sqrt(1 - 0.45 * 0.45)];
+      const shortAliasMiss = await hybridSearchLorebooks(searchDeps, {
+        books,
+        queryText: "黑伞",
+        mutedIds: [mutedEntry.id],
+        excludeIds: [excludedEntry.id],
+      });
+      expect(httpCalls).toBe(1);
+      expect(shortAliasMiss.degradedReason).toBeNull();
+      expect(shortAliasMiss.hits.map((h) => h.id)).toEqual([semanticEntry.id]);
+      expect(shortAliasMiss.hits[0]?.matchedBy).toContain("vector");
+
+      // 3c. Passive rerank_only mode still skips remote embedding for short queries (0 HTTP calls).
+      httpCalls = 0;
+      const passiveShort = await hybridSearchLorebooks(searchDeps, {
+        books,
+        queryText: "黑伞",
+        lexicalMode: "rerank_only",
+      });
+      expect(httpCalls).toBe(0);
+      expect(passiveShort.degradedReason).toBe("short_query");
+      expect(passiveShort.hits).toHaveLength(0);
+
       // 4. Hung 3s embedding degrades around ~1.2s to FTS5 + 2-char CJK substring fallback.
       hangRequest = true;
       httpCalls = 0;

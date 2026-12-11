@@ -8,6 +8,7 @@ import {
   requestEmbedding,
 } from "../memory/embeddings.ts";
 import {
+  DEFAULT_ACTIVE_VECTOR_ONLY_MIN_COSINE,
   DEFAULT_CANDIDATE_POOL_PER_CHANNEL,
   type MustIncludeStatus,
   retrieveLorebooksBm25f,
@@ -25,10 +26,11 @@ import {
 } from "./index-store.ts";
 
 /**
- * Absolute cosine similarity gate applied BEFORE Reciprocal Rank Fusion.
- * Prevents irrelevant chitchat from surfacing via pure rank (`1 / (60 + 1)`).
+ * Absolute cosine similarity floor applied to zero-lexical candidates in active hybrid
+ * search (`search_archive`), aligned with `bm25f-retriever.ts` so the relative z-score
+ * tail gate (`max(floor, mu + k*sigma)`) adapts cleanly across embedding models.
  */
-export const DEFAULT_LORE_MIN_COSINE = 0.52;
+export const DEFAULT_LORE_MIN_COSINE = DEFAULT_ACTIVE_VECTOR_ONLY_MIN_COSINE;
 /** Stricter absolute cosine cutoff for passive automatic dialogue recall. */
 export const AUTO_LORE_MIN_COSINE = 0.55;
 /** Query embedding timeout for explicit tool search (`search_archive`). */
@@ -236,19 +238,52 @@ export async function hybridSearchLorebooks(
   const eligibleBookIds = Array.from(eligibleBookIdSet);
   const resolvedSlot = deps.resolveEmbeddingProvider();
   const activeModel = resolveEffectiveEmbeddingModelId(resolvedSlot);
+  const minCosine = options.minCosine ?? DEFAULT_LORE_MIN_COSINE;
+  const lexicalMode = options.lexicalMode ?? "hybrid";
+  const maxItems = Math.max(
+    0,
+    Math.floor(options.maxItems ?? HYBRID_LORE_MAX_ITEMS),
+  );
   const skipRemote = shouldSkipRemoteLoreEmbedding(options.queryText, options.mode);
+  const isNonTurnSkip =
+    options.mode === "continue" || options.mode === "impersonate";
+  const allowShortQueryVectorFallback =
+    skipRemote &&
+    !isNonTurnSkip &&
+    lexicalMode === "hybrid" &&
+    options.queryText.trim().length > 0;
+
+  let precomputedLexicalRetrieval: ReturnType<typeof retrieveLorebooksBm25f> | null =
+    null;
+  let effectiveSkipRemote = skipRemote;
+  if (allowShortQueryVectorFallback) {
+    precomputedLexicalRetrieval = retrieveLorebooksBm25f({
+      books: options.books,
+      queryText: options.queryText,
+      queryEmbedding: null,
+      mustInclude: options.mustInclude,
+      excludeIds: excludeSet,
+      mutedIds: mutedSet,
+      limit: Math.max(DEFAULT_CANDIDATE_POOL_PER_CHANNEL, maxItems),
+      minVectorOnlyCosine: minCosine,
+      lexicalMode,
+    });
+    if (precomputedLexicalRetrieval.hits.length === 0) {
+      effectiveSkipRemote = false;
+    }
+  }
 
   let degradedReason: LoreHybridDegradedReason = null;
   let queryEmbedding: EmbeddingResult | null = null;
 
   if (options.precomputedQueryEmbedding !== undefined) {
-    queryEmbedding = skipRemote ? null : options.precomputedQueryEmbedding;
-    if (skipRemote) {
+    queryEmbedding = effectiveSkipRemote ? null : options.precomputedQueryEmbedding;
+    if (effectiveSkipRemote) {
       degradedReason = "short_query";
     } else if (queryEmbedding === null && options.precomputedEmbeddingTimedOut) {
       degradedReason = "embedding_timeout";
     }
-  } else if (skipRemote) {
+  } else if (effectiveSkipRemote) {
     degradedReason = "short_query";
   } else if (!resolvedSlot || !activeModel) {
     degradedReason = "no_embedding_slot";
@@ -291,8 +326,6 @@ export async function hybridSearchLorebooks(
     }
   }
 
-  const minCosine = options.minCosine ?? DEFAULT_LORE_MIN_COSINE;
-  const lexicalMode = options.lexicalMode ?? "hybrid";
   const vectorMap = new Map<string, Float32Array>();
   if (
     queryEmbedding !== null &&
@@ -316,28 +349,29 @@ export async function hybridSearchLorebooks(
     }
   }
 
-  const maxItems = Math.max(
-    0,
-    Math.floor(options.maxItems ?? HYBRID_LORE_MAX_ITEMS),
-  );
-  const retrieval = retrieveLorebooksBm25f({
-    books: options.books,
-    vectorMap,
-    ...(activeModel !== null ? { vectorMapModel: activeModel } : {}),
-    queryText: options.queryText,
-    queryEmbedding:
-      queryEmbedding !== null &&
-      activeModel !== null &&
-      queryEmbedding.model === activeModel
-        ? { model: queryEmbedding.model, vector: queryEmbedding.vector }
-        : null,
-    mustInclude: options.mustInclude,
-    excludeIds: excludeSet,
-    mutedIds: mutedSet,
-    limit: Math.max(DEFAULT_CANDIDATE_POOL_PER_CHANNEL, maxItems),
-    minVectorOnlyCosine: minCosine,
-    lexicalMode,
-  });
+  const resolvedQueryEmbedding =
+    queryEmbedding !== null &&
+    activeModel !== null &&
+    queryEmbedding.model === activeModel
+      ? { model: queryEmbedding.model, vector: queryEmbedding.vector }
+      : null;
+
+  const retrieval =
+    resolvedQueryEmbedding === null && precomputedLexicalRetrieval !== null
+      ? precomputedLexicalRetrieval
+      : retrieveLorebooksBm25f({
+          books: options.books,
+          vectorMap,
+          ...(activeModel !== null ? { vectorMapModel: activeModel } : {}),
+          queryText: options.queryText,
+          queryEmbedding: resolvedQueryEmbedding,
+          mustInclude: options.mustInclude,
+          excludeIds: excludeSet,
+          mutedIds: mutedSet,
+          limit: Math.max(DEFAULT_CANDIDATE_POOL_PER_CHANNEL, maxItems),
+          minVectorOnlyCosine: minCosine,
+          lexicalMode,
+        });
 
   const maxTokens = options.maxTokens;
   const hits: HybridLoreSearchHit[] = [];

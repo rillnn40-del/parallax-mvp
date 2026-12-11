@@ -1013,4 +1013,224 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(smallRes.hits.map((h) => h.entry.id)).toEqual(["doc_00"]);
   });
+
+  it("invalidates snapshot cache when middle body text changes with identical length and timestamps", () => {
+    const prefix = "这是一段超过二十四个字符的固定前导正文内容用于占位填充。";
+    const suffix = "这是一段超过二十四个字符的固定尾部正文内容用于占位填充。";
+    const fixedTs = 1_700_000_000_000;
+    const bookBefore = {
+      ...makeBook([
+        {
+          ...makeEntry({
+            id: "e_mid_edit",
+            name: "港口笔记",
+            content: `${prefix}旧密语星穹密钥${suffix}`,
+          }),
+          updatedAtMs: fixedTs,
+        },
+      ]),
+      version: 1,
+      updatedAtMs: fixedTs,
+    };
+
+    const first = retrieveLorebooksBm25f({
+      books: [bookBefore],
+      queryText: "星穹密钥",
+      queryEmbedding: null,
+      limit: 3,
+    });
+    expect(first.hits.map((h) => h.entry.id)).toEqual(["e_mid_edit"]);
+
+    // Same entry id, same book version/timestamps, same char length, same leading/trailing 24 chars.
+    const bookAfter = {
+      ...makeBook([
+        {
+          ...makeEntry({
+            id: "e_mid_edit",
+            name: "港口笔记",
+            content: `${prefix}新暗号月影徽章${suffix}`,
+          }),
+          updatedAtMs: fixedTs,
+        },
+      ]),
+      version: 1,
+      updatedAtMs: fixedTs,
+    };
+
+    const staleQuery = retrieveLorebooksBm25f({
+      books: [bookAfter],
+      queryText: "星穹密钥",
+      queryEmbedding: null,
+      limit: 3,
+    });
+    expect(staleQuery.hits).toHaveLength(0);
+
+    const freshQuery = retrieveLorebooksBm25f({
+      books: [bookAfter],
+      queryText: "月影徽章",
+      queryEmbedding: null,
+      limit: 3,
+    });
+    expect(freshQuery.hits.map((h) => h.entry.id)).toEqual(["e_mid_edit"]);
+
+    // In-place mutation of `entry.content` on the exact same object reference must also invalidate.
+    (bookAfter.entries[0] as { content: string }).content = `${prefix}终极暗码赤焰符文${suffix}`;
+    const mutatedQuery = retrieveLorebooksBm25f({
+      books: [bookAfter],
+      queryText: "赤焰符文",
+      queryEmbedding: null,
+      limit: 3,
+    });
+    expect(mutatedQuery.hits.map((h) => h.entry.id)).toEqual(["e_mid_edit"]);
+    const oldAfterMutation = retrieveLorebooksBm25f({
+      books: [bookAfter],
+      queryText: "月影徽章",
+      queryEmbedding: null,
+      limit: 3,
+    });
+    expect(oldAfterMutation.hits).toHaveLength(0);
+  });
+
+  it("intersects mustInclude with query relevance so unrelated entries are never returned, while preserving pure-filter empty queries", () => {
+    const book = makeBook([
+      makeEntry({
+        id: "e_port_emblem",
+        name: "霜刃",
+        content: "来自北港的工匠，藏有黑曜纹章。",
+      }),
+      makeEntry({
+        id: "e_port_tea",
+        name: "茶商",
+        content: "来自北港的茶叶货商，常年往返码头发货。",
+      }),
+      makeEntry({
+        id: "e_fire_battle",
+        name: "赤壁战记",
+        content: "借东风行火攻，连环战船尽焚于江面。",
+      }),
+    ]);
+
+    // 1. Only the relevant subset of mustInclude docs should be returned (no 0-score padding).
+    const focused = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "黑曜纹章",
+      mustInclude: ["北港"],
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(focused.mustIncludeStatus).toBe("matched");
+    expect(focused.hits.map((h) => h.entry.id)).toEqual(["e_port_emblem"]);
+
+    // 2. Query irrelevant to corpus + mustInclude matched docs -> empty (relaxed), never unrelated North Port docs.
+    const unrelatedNoHits = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "量子跃迁引擎",
+      mustInclude: ["北港"],
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(unrelatedNoHits.mustIncludeStatus).toBe("relaxed");
+    expect(unrelatedNoHits.hits).toHaveLength(0);
+
+    // 3. Query hits elsewhere in corpus, zero intersection with mustInclude docs -> relax to query hits.
+    const unrelatedRelaxed = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "赤壁火攻",
+      mustInclude: ["北港"],
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(unrelatedRelaxed.mustIncludeStatus).toBe("relaxed");
+    expect(unrelatedRelaxed.hits.map((h) => h.entry.id)).toEqual(["e_fire_battle"]);
+
+    // 4. Empty queryText with mustInclude remains a pure filter returning all matching docs.
+    const pureFilter = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "",
+      mustInclude: ["北港"],
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(pureFilter.mustIncludeStatus).toBe("matched");
+    expect(pureFilter.hits.map((h) => h.entry.id).toSorted()).toEqual([
+      "e_port_emblem",
+      "e_port_tea",
+    ]);
+  });
+
+  it("recalls OOV CJK names whose middle character crosses endpoint DF threshold without regressing glue-bigram noise", () => {
+    const entries: LorebookEntryDto[] = [
+      makeEntry({
+        id: "e_bimawen",
+        name: "官职卷",
+        content: "天庭御马监授其弼马温一职，日夜看管天马。",
+      }),
+      makeEntry({
+        id: "e_alice",
+        name: "艾莉丝",
+        content: "银发剑士艾莉丝的剑藏在古塔底层。",
+      }),
+      makeEntry({
+        id: "e_forged_sword",
+        name: "铁匠铺",
+        content: "工匠展示他打造的剑与长枪，也在门外拴了一匹马。",
+      }),
+    ];
+    // Populate 27 long-chapter-like background docs so standalone "马", "的", "了", "在" all exceed 80% DF.
+    for (let i = 0; i < 27; i += 1) {
+      entries.push(
+        makeEntry({
+          id: `e_bg_${String(i).padStart(2, "0")}`,
+          name: `第${String(i + 1)}回`,
+          content: `众人在营寨外整顿，的 确 了 然 在 心，又牵出一匹马向前行军第${String(i + 1)}里。`,
+        }),
+      );
+    }
+    const book = makeBook(entries);
+
+    // 1. "弼马温" is split into 弼|马|温 where high-DF "马" touches both bigrams -> per-clause fallback recovers it at #1.
+    const bimawen = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "弼马温",
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(bimawen.hits[0]?.entry.id).toBe("e_bimawen");
+
+    // 2. Multi-clause query still lets the "弼马温" clause recall e_bimawen even if the first clause is absent from e_bimawen.
+    const multiClause = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "孙悟空 弼马温",
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(multiClause.hits[0]?.entry.id).toBe("e_bimawen");
+
+    // 3. Anti-regression: "艾莉丝的剑" must STILL block unrelated "他打造的剑".
+    const aliceSword = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "艾莉丝的剑",
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(aliceSword.hits.map((h) => h.entry.id)).toEqual(["e_alice"]);
+
+    // 4. Adversarial anti-regression: nonexistent prefix "阿卡莎的剑" must NOT promote "的剑" onto "他打造的剑".
+    const missingPrefix = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "阿卡莎的剑",
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(missingPrefix.hits).toHaveLength(0);
+
+    // 5. Pure glue characters (both endpoints > 80% DF) must stay blocked.
+    const pureGlue = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "的了在",
+      queryEmbedding: null,
+      limit: 5,
+    });
+    expect(pureGlue.hits).toHaveLength(0);
+  });
 });
