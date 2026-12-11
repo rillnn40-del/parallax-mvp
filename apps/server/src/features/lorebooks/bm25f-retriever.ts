@@ -11,8 +11,9 @@ export const DEFAULT_LORE_FUSION_STRATEGY: LoreFusionStrategy = "rsf";
 export const DEFAULT_INCLUDE_CJK_SUBGRAMS = true;
 export const DEFAULT_CANDIDATE_POOL_PER_CHANNEL = 40;
 export const DEFAULT_RRF_K = 60;
-export const DEFAULT_CONVEX_VECTOR_ALPHA = 0.35;
+export const DEFAULT_CONVEX_VECTOR_ALPHA = 0.2;
 export const DEFAULT_ACTIVE_VECTOR_ONLY_MIN_COSINE = 0.38;
+export const DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE = 1.5;
 export const DEFAULT_KWIC_WINDOW_CHARS = 140;
 export const MAX_MUST_INCLUDE_TERMS = 4;
 export const MAX_MUST_INCLUDE_TERM_CHARS = 40;
@@ -32,10 +33,12 @@ const MULTI_CHAR_WORD_WEIGHT = 1.0;
 const COVERED_CJK_WORD_WEIGHT = 0.6;
 const COVERED_CJK_BIGRAM_BUDGET = 0.4;
 const CROSS_WORD_CJK_BIGRAM_WEIGHT = 0.35;
+const NON_CJK_PHRASE_WEIGHT = 0.35;
 const EXACT_SINGLE_CJK_WEIGHT = 1.0;
 const INNER_SINGLE_CJK_WEIGHT = 0.4;
 const CJK_BIGRAM_WEIGHT = 0.85;
 const MIN_CORPUS_FOR_BIGRAM_DF_GATE = 15;
+const MIN_CORPUS_FOR_VECTOR_STATS = 15;
 const MAX_STRONG_BIGRAM_DF_RATIO = 0.2;
 const MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO = 0.8;
 const MUST_INCLUDE_KWIC_BOOST = 2.0;
@@ -48,6 +51,7 @@ const CJK_CHAR_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const CJK_RUN_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2,}/gu;
+const PHRASE_GAP_RE = /^[ \t-]+$/u;
 const SENTENCE_BOUNDARY_RE = /[。！？；.!?;:\n]/u;
 
 const zhWordSegmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
@@ -84,6 +88,11 @@ export interface RetrieveLorebooksBm25fOptions {
   readonly includeCjkSubgrams?: boolean;
   /** Minimum cosine applied when `bm25Score === 0` (or unconditionally when `lexicalMode === "rerank_only"`). */
   readonly minVectorOnlyCosine?: number;
+  /**
+   * Relative cosine tail gate (`cos >= max(minVectorOnlyCosine, mu + k * sigma)`) active
+   * on hybrid corpora with `>= 15` scored vectors. Pass `null` to disable relative gating.
+   */
+  readonly minVectorOnlyZScore?: number | null;
   readonly lexicalMode?: "hybrid" | "rerank_only";
 }
 
@@ -178,6 +187,8 @@ function addDocumentFieldTokens(
     return 0;
   }
   let length = 0;
+  let prevNonCjk: string | null = null;
+  let prevNonCjkEnd = -1;
   for (const part of zhWordSegmenter.segment(norm)) {
     if (!part.isWordLike) {
       continue;
@@ -185,11 +196,27 @@ function addDocumentFieldTokens(
     const seg = part.segment;
     const isCjk = CJK_CHAR_RE.test(seg);
     if (!isCjk && seg.length < 2) {
+      prevNonCjk = null;
+      prevNonCjkEnd = -1;
       continue;
     }
     const key = `w:${seg}`;
     tfOut.set(key, (tfOut.get(key) ?? 0) + 1);
     length += 1;
+    if (!isCjk) {
+      if (
+        prevNonCjk !== null &&
+        PHRASE_GAP_RE.test(norm.slice(prevNonCjkEnd, part.index))
+      ) {
+        const phraseKey = `p:${prevNonCjk} ${seg}`;
+        tfOut.set(phraseKey, (tfOut.get(phraseKey) ?? 0) + 1);
+      }
+      prevNonCjk = seg;
+      prevNonCjkEnd = part.index + seg.length;
+    } else {
+      prevNonCjk = null;
+      prevNonCjkEnd = -1;
+    }
   }
   if (includeCjkSubgrams) {
     CJK_RUN_RE.lastIndex = 0;
@@ -308,6 +335,31 @@ export function tokenizeQueryForBm25f(
     }
   }
 
+  // Emit adjacent non-CJK word pairs (`p:<w1> <w2>`) across horizontal whitespace/hyphens
+  // without crossing punctuation or line breaks, mirroring cross-word CJK bigram refinement.
+  let prevNonCjk: string | null = null;
+  let prevNonCjkEnd = -1;
+  for (const part of zhWordSegmenter.segment(norm)) {
+    if (!part.isWordLike) {
+      continue;
+    }
+    const seg = part.segment;
+    const isCjk = CJK_CHAR_RE.test(seg);
+    if (!isCjk && seg.length >= 2) {
+      if (
+        prevNonCjk !== null &&
+        PHRASE_GAP_RE.test(norm.slice(prevNonCjkEnd, part.index))
+      ) {
+        setMaxWeight(`p:${prevNonCjk} ${seg}`, NON_CJK_PHRASE_WEIGHT, false);
+      }
+      prevNonCjk = seg;
+      prevNonCjkEnd = part.index + seg.length;
+    } else {
+      prevNonCjk = null;
+      prevNonCjkEnd = -1;
+    }
+  }
+
   return Array.from(weights.entries(), ([key, info]) => ({
     key,
     weight: info.weight,
@@ -375,7 +427,8 @@ function buildDeduplicatedAliasText(
   for (const key of entry.secondaryKeys) {
     push(key);
   }
-  return values.join(" ");
+  // Separate distinct aliases/keys with newlines so cross-alias non-CJK phrase pairs never form.
+  return values.join("\n");
 }
 
 function computeSnapshotKey(
@@ -384,7 +437,7 @@ function computeSnapshotKey(
   includeCjkSubgrams: boolean,
 ): string {
   const hash = createHash("sha256");
-  hash.update(includeCjkSubgrams ? "sub:1\n" : "sub:0\n");
+  hash.update(includeCjkSubgrams ? "v2:sub:1\n" : "v2:sub:0\n");
   const sortedBooks = books
     .filter((b) => b.enabled)
     .toSorted((a, b) => compareCodePoints(a.id, b.id));
@@ -692,22 +745,6 @@ function resolveDocVector(
   return cached;
 }
 
-function normalizeMinMax(
-  ordered: ReadonlyArray<readonly [number, number]>,
-): Map<number, number> {
-  const out = new Map<number, number>();
-  if (ordered.length === 0) {
-    return out;
-  }
-  const max = ordered[0]![1];
-  const min = ordered[ordered.length - 1]![1];
-  const span = max - min;
-  for (const [docIdx, score] of ordered) {
-    out.set(docIdx, span > SCORE_EPSILON ? (score - min) / span : 1.0);
-  }
-  return out;
-}
-
 function normalizeDbsf(
   ordered: ReadonlyArray<readonly [number, number]>,
 ): Map<number, number> {
@@ -744,6 +781,10 @@ function normalizeDbsf(
 function fuseChannelCandidates(args: {
   readonly bm25Top: ReadonlyArray<readonly [number, number]>;
   readonly vecTop: ReadonlyArray<readonly [number, number]>;
+  readonly bm25Scores: ReadonlyMap<number, number>;
+  readonly cosines: ReadonlyMap<number, number>;
+  readonly corpusCosineMean: number | null;
+  readonly scoredVectorCount: number;
   readonly candidateDocIds: ReadonlySet<number>;
   readonly strategy: LoreFusionStrategy;
   readonly rrfK: number;
@@ -774,14 +815,39 @@ function fuseChannelCandidates(args: {
     return fused;
   }
 
-  const normLex =
-    args.strategy === "rsf"
-      ? normalizeMinMax(args.bm25Top)
-      : normalizeDbsf(args.bm25Top);
-  const normVec =
-    args.strategy === "rsf"
-      ? normalizeMinMax(args.vecTop)
-      : normalizeDbsf(args.vecTop);
+  if (args.strategy === "rsf") {
+    // Lower-bound anchored RSF:
+    // - Lexical anchored at 0 (`bm25 / maxBm25`), eliminating IIA pool-tail flips and 2-item collapse.
+    // - Vector anchored at corpus mean `mu` (falling back to 0 on small corpora `N < 15`),
+    //   evaluated continuously over all `candidateDocIds` to avoid a Top-40 rank cliff.
+    const maxLex = args.bm25Top.length > 0 ? args.bm25Top[0]![1] : 0;
+    const hasLex = maxLex > SCORE_EPSILON;
+    const vecFloor =
+      args.scoredVectorCount >= MIN_CORPUS_FOR_VECTOR_STATS &&
+      args.corpusCosineMean !== null
+        ? args.corpusCosineMean
+        : 0;
+    const maxVec =
+      args.vecTop.length > 0 ? args.vecTop[0]![1] : Number.NEGATIVE_INFINITY;
+    const vecSpan = maxVec - vecFloor;
+    const hasVec = args.vecTop.length > 0 && vecSpan > SCORE_EPSILON;
+    const alpha = hasLex && hasVec ? args.convexVectorAlpha : hasVec ? 1 : 0;
+
+    for (const docIdx of args.candidateDocIds) {
+      const rawLex = args.bm25Scores.get(docIdx) ?? 0;
+      const sLex = hasLex ? Math.min(1, Math.max(0, rawLex) / maxLex) : 0;
+      const rawCos = args.cosines.get(docIdx);
+      const sVec =
+        hasVec && rawCos !== undefined
+          ? Math.min(1, Math.max(0, rawCos - vecFloor) / vecSpan)
+          : 0;
+      fused.set(docIdx, alpha * sVec + (1 - alpha) * sLex);
+    }
+    return fused;
+  }
+
+  const normLex = normalizeDbsf(args.bm25Top);
+  const normVec = normalizeDbsf(args.vecTop);
   const hasLex = normLex.size > 0;
   const hasVec = normVec.size > 0;
   const alpha = hasLex && hasVec ? args.convexVectorAlpha : hasVec ? 1 : 0;
@@ -997,6 +1063,10 @@ export function retrieveLorebooksBm25f(
     options.convexVectorAlpha ?? DEFAULT_CONVEX_VECTOR_ALPHA;
   const minVectorOnlyCosine =
     options.minVectorOnlyCosine ?? DEFAULT_ACTIVE_VECTOR_ONLY_MIN_COSINE;
+  const minVectorOnlyZScore =
+    options.minVectorOnlyZScore === undefined
+      ? DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE
+      : options.minVectorOnlyZScore;
   const lexicalMode = options.lexicalMode ?? "hybrid";
   const limit = Math.max(1, Math.floor(options.limit ?? 10));
   const poolSize = Math.max(
@@ -1037,6 +1107,9 @@ export function retrieveLorebooksBm25f(
 
   const cosines = new Map<number, number>();
   let topCosine: number | null = null;
+  let scoredVectorCount = 0;
+  let cosineMeanAcc = 0;
+  let cosineM2Acc = 0;
   const qEmb = options.queryEmbedding;
   if (qEmb && qEmb.vector.length > 0) {
     for (let docIdx = 0; docIdx < snapshot.docCount; docIdx += 1) {
@@ -1059,6 +1132,10 @@ export function retrieveLorebooksBm25f(
       if (!Number.isFinite(sim)) {
         continue;
       }
+      scoredVectorCount += 1;
+      const delta = sim - cosineMeanAcc;
+      cosineMeanAcc += delta / scoredVectorCount;
+      cosineM2Acc += delta * (sim - cosineMeanAcc);
       if (topCosine === null || sim > topCosine) {
         topCosine = sim;
       }
@@ -1068,6 +1145,25 @@ export function retrieveLorebooksBm25f(
       cosines.set(docIdx, sim);
     }
   }
+
+  const corpusCosineMean = scoredVectorCount > 0 ? cosineMeanAcc : null;
+  const corpusCosineStd =
+    scoredVectorCount > 0
+      ? Math.sqrt(Math.max(0, cosineM2Acc / scoredVectorCount))
+      : 0;
+  const effectiveVectorOnlyMinCosine =
+    lexicalMode !== "rerank_only" &&
+    minVectorOnlyZScore !== null &&
+    Number.isFinite(minVectorOnlyZScore) &&
+    minVectorOnlyZScore > 0 &&
+    scoredVectorCount >= MIN_CORPUS_FOR_VECTOR_STATS &&
+    corpusCosineMean !== null &&
+    corpusCosineStd > SCORE_EPSILON
+      ? Math.max(
+          minVectorOnlyCosine,
+          corpusCosineMean + minVectorOnlyZScore * corpusCosineStd,
+        )
+      : minVectorOnlyCosine;
 
   if (lexicalMode === "rerank_only" && cosines.size === 0) {
     return {
@@ -1094,7 +1190,7 @@ export function retrieveLorebooksBm25f(
 
   const qualifiesLexically = (docIdx: number): boolean =>
     strongDocIds.has(docIdx) ||
-    (cosines.get(docIdx) ?? -Infinity) >= minVectorOnlyCosine;
+    (cosines.get(docIdx) ?? -Infinity) >= effectiveVectorOnlyMinCosine;
 
   const bm25Entries = Array.from(bm25Scores.entries()).filter(
     ([docIdx, score]) =>
@@ -1114,7 +1210,7 @@ export function retrieveLorebooksBm25f(
     candidateDocIds.add(docIdx);
   }
   for (const [docIdx, sim] of vecTop) {
-    if (strongDocIds.has(docIdx) || sim >= minVectorOnlyCosine) {
+    if (strongDocIds.has(docIdx) || sim >= effectiveVectorOnlyMinCosine) {
       candidateDocIds.add(docIdx);
     }
   }
@@ -1145,7 +1241,9 @@ export function retrieveLorebooksBm25f(
       mustIncludeTerms,
       mustIncludeStatus,
       bm25HitCount: bm25Entries.length,
-      vectorHitCount: vecEntries.filter(([, s]) => s >= minVectorOnlyCosine).length,
+      vectorHitCount: vecEntries.filter(
+        ([, s]) => s >= effectiveVectorOnlyMinCosine,
+      ).length,
       topCosine,
       queryTermIdfs: termIdfs,
     };
@@ -1163,6 +1261,10 @@ export function retrieveLorebooksBm25f(
   const fusedScores = fuseChannelCandidates({
     bm25Top: bm25Pool,
     vecTop: vecPool,
+    bm25Scores,
+    cosines,
+    corpusCosineMean,
+    scoredVectorCount,
     candidateDocIds: activeDocIds,
     strategy,
     rrfK,
@@ -1211,7 +1313,9 @@ export function retrieveLorebooksBm25f(
     mustIncludeTerms,
     mustIncludeStatus,
     bm25HitCount: bm25Entries.length,
-    vectorHitCount: vecEntries.filter(([, s]) => s >= minVectorOnlyCosine).length,
+    vectorHitCount: vecEntries.filter(
+      ([, s]) => s >= effectiveVectorOnlyMinCosine,
+    ).length,
     topCosine,
     queryTermIdfs: termIdfs,
   };

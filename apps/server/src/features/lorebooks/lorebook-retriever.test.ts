@@ -749,4 +749,268 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     // ASCII 'B' (66) precedes 'a' (97) in code-point order (reversed under en-US localeCompare).
     expect(res.hits.map((h) => h.entry.id)).toEqual(["B_item", "a_item"]);
   });
+
+  it("property: lower-bound anchored RSF preserves IIA when low-scoring irrelevant candidates enter and avoids 2-item {1, 0} collapse", () => {
+    // 1. Two nearly-identical documents in a 2-item corpus must NOT collapse to {1.0, 0.0}.
+    const pairBook = makeBook([
+      makeEntry({
+        id: "e_a",
+        name: "星港观测站",
+        content: "位于北崖尽头的星港观测站负责记录潮汐周期与星象。",
+      }),
+      makeEntry({
+        id: "e_b",
+        name: "星港观测站日志",
+        content: "位于北崖尽头的星港观测站负责记录潮汐周期与星象和气压。",
+      }),
+    ]);
+    const pairVecs = new Map<string, Float32Array>([
+      ["e_a", unitVec(0.9, Math.sqrt(1 - 0.81))],
+      ["e_b", unitVec(0.89, Math.sqrt(1 - 0.89 * 0.89))],
+    ]);
+    const pairRes = retrieveLorebooksBm25f({
+      books: [pairBook],
+      vectorMap: pairVecs,
+      vectorMapModel: "mock-embed",
+      queryText: "星港观测站 潮汐",
+      queryEmbedding: { model: "mock-embed", vector: unitVec(1, 0) },
+      strategy: "rsf",
+      limit: 5,
+    });
+    expect(pairRes.hits).toHaveLength(2);
+    expect(pairRes.hits[0]!.score).toBeGreaterThan(0.95);
+    expect(pairRes.hits[1]!.score).toBeGreaterThan(0.85);
+
+    // 2. IIA invariance: adding a low-scoring irrelevant candidate C into the candidate pool
+    // must NOT flip the relative order of top candidates A and B.
+    const fillerEntries: LorebookEntryDto[] = [];
+    const fillerVecs = new Map<string, Float32Array>();
+    for (let i = 0; i < 20; i += 1) {
+      const id = `bg_${String(i).padStart(2, "0")}`;
+      fillerEntries.push(
+        makeEntry({
+          id,
+          name: `背景归档${String(i)}`,
+          content: `港务局日常船只出入登记表第${String(i)}页，含普通补给物资与木箱清单。`,
+        }),
+      );
+      fillerVecs.set(id, unitVec(0.3, Math.sqrt(1 - 0.09)));
+    }
+    const entryA = makeEntry({
+      id: "cand_a",
+      name: "苍蓝棱镜塔",
+      content: "苍蓝棱镜塔高耸在北岸，内置古老棱镜装置与风帆导引灯。",
+    });
+    const entryB = makeEntry({
+      id: "cand_b",
+      name: "风帆导引站",
+      content: "北岸风帆导引站使用棱镜折射星光指引夜航，但规模小于主塔。",
+    });
+    const entryC = makeEntry({
+      id: "cand_c_weak",
+      name: "旧货账本",
+      content: `${"无关杂项收支记录。".repeat(30)}角落曾堆放过一块破损棱镜碎片。`,
+    });
+    const baseVecs = new Map<string, Float32Array>([
+      ...fillerVecs,
+      [entryA.id, unitVec(0.62, Math.sqrt(1 - 0.62 * 0.62))],
+      [entryB.id, unitVec(0.84, Math.sqrt(1 - 0.84 * 0.84))],
+      [entryC.id, unitVec(0.31, Math.sqrt(1 - 0.31 * 0.31))],
+    ]);
+
+    const resWithoutC = retrieveLorebooksBm25f({
+      books: [makeBook([...fillerEntries, entryA, entryB, entryC])],
+      vectorMap: baseVecs,
+      vectorMapModel: "mock-embed",
+      queryText: "苍蓝棱镜塔 风帆",
+      queryEmbedding: { model: "mock-embed", vector: unitVec(1, 0) },
+      excludeIds: new Set([entryC.id]),
+      strategy: "rsf",
+      convexVectorAlpha: 0.35,
+      limit: 5,
+    });
+    const resWithC = retrieveLorebooksBm25f({
+      books: [makeBook([...fillerEntries, entryA, entryB, entryC])],
+      vectorMap: baseVecs,
+      vectorMapModel: "mock-embed",
+      queryText: "苍蓝棱镜塔 风帆",
+      queryEmbedding: { model: "mock-embed", vector: unitVec(1, 0) },
+      strategy: "rsf",
+      convexVectorAlpha: 0.35,
+      limit: 5,
+    });
+    expect(resWithoutC.hits.slice(0, 2).map((h) => h.entry.id)).toEqual(
+      resWithC.hits.slice(0, 2).map((h) => h.entry.id),
+    );
+    expect(resWithC.hits[0]!.score).toBeCloseTo(resWithoutC.hits[0]!.score, 3);
+    expect(resWithC.hits[1]!.score).toBeCloseTo(resWithoutC.hits[1]!.score, 3);
+
+    // At fixed corpus mean (C stays in corpus with identical cosine, toggling only whether C
+    // enters the lexical pool via a weak term mention), A and B fused scores are invariant.
+    const entryCNoLex = makeEntry({
+      id: entryC.id,
+      name: entryC.name,
+      content: "无关杂项收支记录。".repeat(30),
+    });
+    const resCOutsideLexPool = retrieveLorebooksBm25f({
+      books: [makeBook([...fillerEntries, entryA, entryB, entryCNoLex])],
+      vectorMap: baseVecs,
+      vectorMapModel: "mock-embed",
+      queryText: "苍蓝棱镜塔 风帆",
+      queryEmbedding: { model: "mock-embed", vector: unitVec(1, 0) },
+      strategy: "rsf",
+      convexVectorAlpha: 0.35,
+      limit: 5,
+    });
+    expect(resCOutsideLexPool.hits.slice(0, 2).map((h) => h.entry.id)).toEqual(
+      resWithC.hits.slice(0, 2).map((h) => h.entry.id),
+    );
+    expect(resWithC.hits[0]!.score).toBeCloseTo(resCOutsideLexPool.hits[0]!.score, 2);
+    expect(resWithC.hits[1]!.score).toBeCloseTo(resCOutsideLexPool.hits[1]!.score, 2);
+  });
+
+  it("property: English adjacent phrase pairs rank exact phrase ahead of scattered words without crossing punctuation or newlines", () => {
+    const tokens = new Map(tokenizeQueryForBm25f("Black Tower").map((t) => [t.key, t]));
+    expect(tokens.get("w:black")?.weight).toBe(1.0);
+    expect(tokens.get("w:tower")?.weight).toBe(1.0);
+    expect(tokens.get("p:black tower")).toBeDefined();
+    expect(tokens.get("p:black tower")?.canTriggerStandalone).toBe(false);
+
+    // Punctuation or newline gaps must not emit adjacent phrase pairs.
+    const punctTokens = tokenizeQueryForBm25f("Black, Tower");
+    expect(punctTokens.some((t) => t.key === "p:black tower")).toBe(false);
+    const newlineTokens = tokenizeQueryForBm25f("Black\nTower");
+    expect(newlineTokens.some((t) => t.key === "p:black tower")).toBe(false);
+    // Hyphenated queries pair symmetrically with space-separated document phrases.
+    const hyphenTokens = tokenizeQueryForBm25f("Black-Tower");
+    expect(hyphenTokens.some((t) => t.key === "p:black tower")).toBe(true);
+
+    const enBook = makeBook([
+      makeEntry({
+        id: "e_scatter",
+        name: "Pet Note",
+        content: "A black cat climbed the tower.",
+      }),
+      makeEntry({
+        id: "e_punct_split",
+        name: "Guard Shift",
+        content: "Night was pitch black. Tower watch bells rang.",
+      }),
+      makeEntry({
+        id: "e_newline_split",
+        name: "Bullet List",
+        content: "Color: black\nTower height: 30m.",
+      }),
+      makeEntry({
+        id: "e_phrase",
+        name: "Landmark",
+        content:
+          "History of the port district and trade routes. The Black Tower stands overlooking the eastern harbor bay.",
+      }),
+    ]);
+
+    const res = retrieveLorebooksBm25f({
+      books: [enBook],
+      queryText: "Black Tower",
+      queryEmbedding: null,
+      limit: 4,
+    });
+    expect(res.hits[0]?.entry.id).toBe("e_phrase");
+    expect(res.hits[0]!.bm25Score).toBeGreaterThan(res.hits[1]!.bm25Score);
+    expect(res.hits[0]!.kwicSnippet).toContain("Black Tower");
+
+    // Hyphenated query also prioritizes exact phrase entry.
+    const hyphenRes = retrieveLorebooksBm25f({
+      books: [enBook],
+      queryText: "Black-Tower",
+      queryEmbedding: null,
+      limit: 4,
+    });
+    expect(hyphenRes.hits[0]?.entry.id).toBe("e_phrase");
+
+    // Distinct keys/aliases must not bridge into a phantom `p:` phrase pair.
+    const aliasBook = makeBook([
+      makeEntry({
+        id: "e_split_aliases",
+        name: "Split Entry",
+        keys: ["Black", "Tower"],
+        content: "Unrelated logistics summary.",
+      }),
+      makeEntry({
+        id: "e_single_phrase_alias",
+        name: "Phrase Entry",
+        keys: ["Black Tower"],
+        content: "Unrelated logistics summary.",
+      }),
+    ]);
+    const aliasRes = retrieveLorebooksBm25f({
+      books: [aliasBook],
+      queryText: "Black Tower",
+      queryEmbedding: null,
+      limit: 2,
+    });
+    expect(aliasRes.hits[0]?.entry.id).toBe("e_single_phrase_alias");
+    expect(aliasRes.hits[0]!.bm25Score).toBeGreaterThan(aliasRes.hits[1]!.bm25Score);
+  });
+
+  it("property: relative vector tail gate (mu + k*sigma) filters high-baseline noise on N>=15 corpora while falling back safely on small corpora", () => {
+    // 1. High-baseline corpus (N = 20, unrelated docs cluster around cos ~ 0.45..0.48 > 0.38).
+    const entries: LorebookEntryDto[] = [];
+    const vecs = new Map<string, Float32Array>();
+    for (let i = 0; i < 20; i += 1) {
+      const id = `doc_${String(i).padStart(2, "0")}`;
+      entries.push(
+        makeEntry({
+          id,
+          name: `档案${String(i)}`,
+          content: `普通港口物资清单记录第${String(i)}卷。`,
+        }),
+      );
+      const c = 0.45 + (i % 4) * 0.01; // 0.45..0.48, mu = 0.465, std ~ 0.0112, max z ~ 1.34 < 1.5
+      vecs.set(id, unitVec(c, Math.sqrt(1 - c * c)));
+    }
+    const noiseBook = makeBook(entries);
+
+    // Out-of-domain negative query with flat high-floor noise returns empty under default relative gate.
+    const negRes = retrieveLorebooksBm25f({
+      books: [noiseBook],
+      vectorMap: vecs,
+      vectorMapModel: "high-floor-emb",
+      queryText: "霍格沃茨魁地奇",
+      queryEmbedding: { model: "high-floor-emb", vector: unitVec(1, 0) },
+      limit: 5,
+    });
+    expect(negRes.hits).toHaveLength(0);
+
+    // Genuine outlier semantic hit (cos = 0.72, z >> 1.5) passes cleanly while flat noise is blocked.
+    const outlierVecs = new Map(vecs);
+    outlierVecs.set("doc_07", unitVec(0.72, Math.sqrt(1 - 0.72 * 0.72)));
+    const posRes = retrieveLorebooksBm25f({
+      books: [noiseBook],
+      vectorMap: outlierVecs,
+      vectorMapModel: "high-floor-emb",
+      queryText: "完全同义改写语义查询",
+      queryEmbedding: { model: "high-floor-emb", vector: unitVec(1, 0) },
+      limit: 5,
+    });
+    expect(posRes.hits.map((h) => h.entry.id)).toEqual(["doc_07"]);
+
+    // 2. Small corpus (N = 3 < 15): Samuelson's bound caps max z at sqrt(2) = 1.414 < 1.5;
+    // small-N guard must fall back to absolute floor so semantic recall still works.
+    const smallEntries = entries.slice(0, 3);
+    const smallVecs = new Map<string, Float32Array>([
+      ["doc_00", unitVec(0.95, Math.sqrt(1 - 0.95 * 0.95))],
+      ["doc_01", unitVec(0.05, Math.sqrt(1 - 0.0025))],
+      ["doc_02", unitVec(0.05, Math.sqrt(1 - 0.0025))],
+    ]);
+    const smallRes = retrieveLorebooksBm25f({
+      books: [makeBook(smallEntries)],
+      vectorMap: smallVecs,
+      vectorMapModel: "high-floor-emb",
+      queryText: "小库纯语义命中",
+      queryEmbedding: { model: "high-floor-emb", vector: unitVec(1, 0) },
+      limit: 5,
+    });
+    expect(smallRes.hits.map((h) => h.entry.id)).toEqual(["doc_00"]);
+  });
 });
