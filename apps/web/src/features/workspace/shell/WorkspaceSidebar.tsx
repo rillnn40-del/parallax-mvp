@@ -809,22 +809,25 @@ export function WorkspaceSidebar({
         </div>
       )}
 
-      {/* Bottom anchor — full-width quiet landing footer with top hairline */}
-      <div className="mt-1 shrink-0 border-t border-[var(--oa-rule)] px-0.5 pt-2.5">
+      {/* Bottom anchor — edge-to-edge hairline + aligned 38px text rail */}
+      <div className="-mx-3 shrink-0 border-t border-[var(--oa-rule)] px-3 pt-2.5">
         <Link
           to="/"
           aria-label="返回星域展示页"
           title="返回展示页"
           data-testid="rail-landing-link"
-          className="group flex h-8 w-full items-center justify-between rounded-[var(--oa-r-ctl)] px-2 text-oa-meta text-[var(--oa-ink-3)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-gold)]"
+          className="group flex h-8 w-full items-center gap-2 rounded-[var(--oa-r-ctl)] px-2 text-oa-meta text-[var(--oa-ink-3)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-gold)]"
         >
-          <span className="inline-flex items-center gap-2.5">
-            <KeplerMark className="size-4 shrink-0" />
-            <span>星域入口</span>
+          <span
+            aria-hidden="true"
+            className="inline-flex size-[22px] shrink-0 items-center justify-center"
+          >
+            <KeplerMark className="size-4" />
           </span>
+          <span className="min-w-0 flex-1 truncate">星域入口</span>
           <ArrowUpRight
             aria-hidden="true"
-            className="size-3.5 shrink-0 text-[var(--oa-ink-4)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]"
+            className="size-3.5 shrink-0 text-[var(--oa-ink-4)] opacity-0 transition-[color,opacity] duration-[140ms] group-hover:text-[var(--oa-gold)] group-hover:opacity-100 group-focus-visible:opacity-100"
           />
         </Link>
       </div>

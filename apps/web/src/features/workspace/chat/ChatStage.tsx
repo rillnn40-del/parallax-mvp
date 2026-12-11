@@ -237,6 +237,7 @@ export function ChatStage({
     readonly turnNumber: number;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [preferLeftPopover, setPreferLeftPopover] = useState(false);
 
   const ancestry = sessionDetail?.ancestry ?? EMPTY_ANCESTRY;
   const currentReasoningEffort =
@@ -759,6 +760,8 @@ export function ChatStage({
       if (hRect.width > 0 && cRect.width > 0) {
         const offset = Math.max(0, Math.round(cRect.left - hRect.left));
         host.style.setProperty("--oa-meridian-left", `${String(offset)}px`);
+        const fitsLeft = offset >= 268;
+        setPreferLeftPopover((prev) => (prev === fitsLeft ? prev : fitsLeft));
       }
     };
     syncMeridianLeft();
@@ -1204,6 +1207,7 @@ export function ChatStage({
             turns={scrubberTurns}
             scrollContainerRef={scrollRef}
             serverOffsetMs={serverOffsetMs}
+            preferLeftPopover={preferLeftPopover}
             onJumpToTurn={handleJumpToScrubberTurn}
           />
         ) : null}
@@ -1225,7 +1229,7 @@ export function ChatStage({
           ref={timelineColRef}
           key={sessionId ?? "none"}
           data-testid="chat-timeline-column"
-          className="oa-optical-col oa-col oa-stage-enter relative min-h-full"
+          className="oa-optical-col oa-col oa-stage-enter relative"
         >
           {!isInitialLoading &&
           !isError &&
@@ -1233,7 +1237,7 @@ export function ChatStage({
             <div
               aria-hidden="true"
               data-testid="meridian-spine"
-              className="oa-meridian-spine pointer-events-none absolute top-[12px] bottom-[-40px] left-[13.5px] w-px bg-[var(--oa-axis)]"
+              className="oa-meridian-spine pointer-events-none absolute top-[12px] bottom-[24px] left-[13.5px] w-px bg-[var(--oa-axis)]"
             />
           ) : null}
           {isInitialLoading ? (
@@ -1334,7 +1338,7 @@ export function ChatStage({
                   className="relative grid grid-cols-[28px_minmax(0,1fr)] gap-x-4 pb-8"
                 >
                   <div
-                    className="oa-turn-meridian-node relative flex justify-center pt-[3px]"
+                    className="relative flex justify-center pt-[3px]"
                     aria-hidden="true"
                   >
                     <span className="relative z-[var(--oa-z-base)] mt-[6px] size-[6px] rounded-full bg-[var(--oa-ink-3)] ring-[3px] ring-[var(--oa-canvas)]" />
@@ -1370,7 +1374,7 @@ export function ChatStage({
                   className="relative grid grid-cols-[28px_minmax(0,1fr)] gap-x-4 pb-4"
                 >
                   <div
-                    className="oa-turn-meridian-node relative flex justify-center pt-[3px]"
+                    className="relative flex justify-center pt-[3px]"
                     aria-hidden="true"
                   >
                     <span
@@ -1550,7 +1554,7 @@ export function ChatStage({
                   className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-4 pb-6"
                 >
                   <div
-                    className="oa-turn-meridian-node relative flex justify-center"
+                    className="relative flex justify-center"
                     aria-hidden="true"
                   >
                     <span className="mt-2 size-1.5 rounded-full bg-[var(--oa-axis)] ring-[3px] ring-[var(--oa-canvas)]" />

@@ -177,6 +177,7 @@ export interface TurnScrubberProps {
   readonly turns: readonly ScrubberTurnItem[];
   readonly scrollContainerRef: RefObject<HTMLDivElement | null>;
   readonly serverOffsetMs: number;
+  readonly preferLeftPopover?: boolean;
   readonly onJumpToTurn: (turn: ScrubberTurnItem) => void;
 }
 
@@ -191,10 +192,14 @@ type EndpointSide = "above" | "below";
  * - Click top/bottom endpoint: immediately steps to the previous/next turn.
  * - Hover top/bottom endpoint: reveals a clean jump popover for all turns above/below.
  */
+const HOVER_OPEN_DELAY_MS = 140;
+const HOVER_CLOSE_DELAY_MS = 120;
+
 export function TurnScrubber({
   turns,
   scrollContainerRef,
   serverOffsetMs,
+  preferLeftPopover = false,
   onJumpToTurn,
 }: TurnScrubberProps) {
   const [activeIndex, setActiveIndex] = useState(() =>
@@ -203,6 +208,7 @@ export function TurnScrubber({
   const [openSide, setOpenSide] = useState<EndpointSide | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const visibleNodeRatiosRef = useRef<Map<string, number>>(new Map());
 
@@ -211,6 +217,9 @@ export function TurnScrubber({
 
   useEffect(() => {
     return () => {
+      if (openTimerRef.current !== null) {
+        window.clearTimeout(openTimerRef.current);
+      }
       if (closeTimerRef.current !== null) {
         window.clearTimeout(closeTimerRef.current);
       }
@@ -300,6 +309,13 @@ export function TurnScrubber({
     };
   }, [nodeIdToTurnIndex, scrollContainerRef, turns.length]);
 
+  const cancelPendingOpen = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+  }, []);
+
   const cancelPendingClose = useCallback(() => {
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
@@ -307,13 +323,26 @@ export function TurnScrubber({
     }
   }, []);
 
+  const scheduleOpen = useCallback(
+    (side: EndpointSide) => {
+      cancelPendingClose();
+      cancelPendingOpen();
+      openTimerRef.current = window.setTimeout(() => {
+        openTimerRef.current = null;
+        setOpenSide(side);
+      }, HOVER_OPEN_DELAY_MS);
+    },
+    [cancelPendingClose, cancelPendingOpen],
+  );
+
   const scheduleClose = useCallback(() => {
+    cancelPendingOpen();
     cancelPendingClose();
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
       setOpenSide(null);
-    }, 120);
-  }, [cancelPendingClose]);
+    }, HOVER_CLOSE_DELAY_MS);
+  }, [cancelPendingClose, cancelPendingOpen]);
 
   const jumpToIndex = useCallback(
     (index: number) => {
@@ -321,17 +350,22 @@ export function TurnScrubber({
       if (!target) {
         return;
       }
+      cancelPendingOpen();
       cancelPendingClose();
       setOpenSide(null);
       setActiveIndex(index);
       onJumpToTurn(target);
     },
-    [cancelPendingClose, onJumpToTurn, turns],
+    [cancelPendingClose, cancelPendingOpen, onJumpToTurn, turns],
   );
 
   const turnsAbove = useMemo(
     () => turns.slice(0, clampedActiveIndex),
     [clampedActiveIndex, turns],
+  );
+  const turnsAboveNearestFirst = useMemo(
+    () => [...turnsAbove].reverse(),
+    [turnsAbove],
   );
   const turnsBelow = useMemo(
     () => turns.slice(clampedActiveIndex + 1),
@@ -355,92 +389,106 @@ export function TurnScrubber({
     side: EndpointSide,
     list: readonly ScrubberTurnItem[],
   ) => {
-    // Above list shows nearest previous turn at the bottom (closest to current reading) or chronological with quick scroll;
-    // keep chronological order (opening -> nearest) so reading order stays natural.
     const heading =
       side === "above"
         ? `上文 · ${String(list.length)} 轮`
         : `下文 · ${String(list.length)} 轮`;
     const isTop = side === "above";
+    const showQuickExtremeJump = list.length > 4;
 
     return (
       <div
         role="region"
         aria-label={side === "above" ? "跳转至上文轮次" : "跳转至下文轮次"}
         data-testid={`meridian-popover-${side}`}
+        data-popover-side={preferLeftPopover ? "left" : "right"}
         onMouseEnter={() => {
+          cancelPendingOpen();
           cancelPendingClose();
           setOpenSide(side);
         }}
         onMouseLeave={scheduleClose}
-        className={`pointer-events-auto absolute left-7 z-[var(--oa-z-popover)] pl-1.5 ${
-          isTop ? "top-0" : "bottom-0"
-        }`}
+        className={`pointer-events-auto absolute z-[var(--oa-z-popover)] ${
+          preferLeftPopover ? "right-7 pr-1.5" : "left-7 pl-1.5"
+        } ${isTop ? "top-0" : "bottom-0"}`}
       >
-        <div className="w-[276px] overflow-hidden rounded-[var(--oa-r-panel)] border border-[var(--oa-line)] bg-[var(--oa-lift)] shadow-[var(--oa-shadow-float)]">
-        <div className="flex items-center justify-between border-b border-[var(--oa-rule)] px-3 py-2 text-oa-micro text-[var(--oa-ink-3)]">
-          <span className="oa-tnum">{heading}</span>
-          <span className="oa-tnum">
-            当前第 {String(clampedActiveIndex + 1)} / {String(turns.length)} 轮
-          </span>
-        </div>
-        <ul className="max-h-[260px] overflow-y-auto p-1.5">
-          {list.map((turn) => {
-            const globalIdx = turn.turnIndex - 1;
-            return (
-              <li key={`${turn.anchorNodeId}:${String(turn.turnIndex)}`}>
-                <button
-                  type="button"
-                  data-testid={`meridian-jump-turn-${String(turn.turnIndex)}`}
-                  onClick={() => jumpToIndex(globalIdx)}
-                  className="group flex w-full flex-col gap-0.5 rounded-[10px] px-2.5 py-1.5 text-left transition-[background-color,color] duration-[120ms] hover:bg-[var(--oa-fill)]"
-                >
-                  <div className="flex items-center justify-between gap-2 text-oa-micro">
-                    <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <span className="oa-tnum font-medium text-[var(--oa-ink-1)] group-hover:text-[var(--oa-gold)]">
-                        {turn.isGreeting
-                          ? "开场"
-                          : `第 ${String(turn.turnIndex)} 轮`}
+        <div className="w-[252px] overflow-hidden rounded-[var(--oa-r-panel)] border border-[var(--oa-line)] bg-[var(--oa-lift)] shadow-[var(--oa-shadow-float)]">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--oa-rule)] px-3 py-2 text-oa-micro text-[var(--oa-ink-3)]">
+            <span className="oa-tnum">{heading}</span>
+            {showQuickExtremeJump ? (
+              <button
+                type="button"
+                data-testid={
+                  isTop ? "meridian-jump-start" : "meridian-jump-latest"
+                }
+                onClick={() => jumpToIndex(isTop ? 0 : turns.length - 1)}
+                className="cursor-pointer text-[var(--oa-ink-3)] transition-colors duration-[120ms] hover:text-[var(--oa-gold)]"
+              >
+                {isTop ? "直达开场" : "直达最新"}
+              </button>
+            ) : (
+              <span className="oa-tnum">
+                第 {String(clampedActiveIndex + 1)} / {String(turns.length)} 轮
+              </span>
+            )}
+          </div>
+          <ul className="max-h-[234px] overflow-y-auto p-1.5">
+            {list.map((turn) => {
+              const globalIdx = turn.turnIndex - 1;
+              return (
+                <li key={`${turn.anchorNodeId}:${String(turn.turnIndex)}`}>
+                  <button
+                    type="button"
+                    data-testid={`meridian-jump-turn-${String(turn.turnIndex)}`}
+                    onClick={() => jumpToIndex(globalIdx)}
+                    className="group flex w-full flex-col gap-0.5 rounded-[10px] px-2.5 py-1.5 text-left transition-[background-color,color] duration-[120ms] hover:bg-[var(--oa-fill)]"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-oa-micro">
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span className="oa-tnum font-medium text-[var(--oa-ink-1)] group-hover:text-[var(--oa-gold)]">
+                          {turn.isGreeting
+                            ? "开场"
+                            : `第 ${String(turn.turnIndex)} 轮`}
+                        </span>
+                        {turn.starred ? (
+                          <Star
+                            aria-label="已星标"
+                            className="size-3 shrink-0 fill-[var(--oa-gold)] text-[var(--oa-gold)]"
+                          />
+                        ) : null}
+                        {turn.branchCount > 1 ? (
+                          <span className="oa-tnum text-[var(--oa-ink-3)]">
+                            · {String(turn.branchCount)} 分支
+                          </span>
+                        ) : null}
+                        {turn.memoryCount > 0 ? (
+                          <span className="oa-tnum text-[var(--oa-ink-3)]">
+                            · {String(turn.memoryCount)} 记忆
+                          </span>
+                        ) : null}
                       </span>
-                      {turn.starred ? (
-                        <Star
-                          aria-label="已星标"
-                          className="size-3 shrink-0 fill-[var(--oa-gold)] text-[var(--oa-gold)]"
-                        />
-                      ) : null}
-                      {turn.branchCount > 1 ? (
-                        <span className="oa-tnum text-[var(--oa-ink-3)]">
-                          · {String(turn.branchCount)} 分支
+                      {turn.isStreaming ? (
+                        <span className="shrink-0 text-[var(--oa-cyan)]">
+                          生成中
+                        </span>
+                      ) : turn.timestampMs !== null ? (
+                        <span className="oa-tnum shrink-0 text-[var(--oa-ink-3)]">
+                          {formatCalibratedRelativeTime(
+                            turn.timestampMs,
+                            nowMs,
+                            serverOffsetMs,
+                          )}
                         </span>
                       ) : null}
-                      {turn.memoryCount > 0 ? (
-                        <span className="oa-tnum text-[var(--oa-ink-3)]">
-                          · {String(turn.memoryCount)} 记忆
-                        </span>
-                      ) : null}
-                    </span>
-                    {turn.isStreaming ? (
-                      <span className="shrink-0 text-[var(--oa-cyan)]">
-                        生成中
-                      </span>
-                    ) : turn.timestampMs !== null ? (
-                      <span className="oa-tnum shrink-0 text-[var(--oa-ink-3)]">
-                        {formatCalibratedRelativeTime(
-                          turn.timestampMs,
-                          nowMs,
-                          serverOffsetMs,
-                        )}
-                      </span>
-                    ) : null}
-                  </div>
-                  <p className="line-clamp-1 text-oa-meta text-[var(--oa-ink-3)] group-hover:text-[var(--oa-ink-2)]">
-                    {turn.previewText}
-                  </p>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+                    </div>
+                    <p className="line-clamp-1 text-oa-meta text-[var(--oa-ink-3)] group-hover:text-[var(--oa-ink-2)]">
+                      {turn.previewText}
+                    </p>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       </div>
     );
@@ -452,17 +500,21 @@ export function TurnScrubber({
       data-testid="turn-scrubber"
       className="oa-turn-scrubber pointer-events-none absolute inset-y-0 z-[var(--oa-z-float)] w-[28px] select-none"
     >
-      {/* Top extended meridian endpoint (steps to previous turn; hover lists all turns above) */}
+      {/* Top extended meridian endpoint (steps to previous turn; hover lists all turns above, nearest-first) */}
       {turnsAbove.length > 0 ? (
         <div
-          className="pointer-events-auto absolute top-2 left-0 flex w-[28px] justify-center"
+          className="pointer-events-auto absolute top-3 left-0 flex w-[28px] justify-center"
           onMouseEnter={() => {
-            cancelPendingClose();
-            setOpenSide("above");
+            if (openSide === "above") {
+              cancelPendingClose();
+            } else {
+              scheduleOpen("above");
+            }
           }}
           onMouseLeave={scheduleClose}
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              cancelPendingOpen();
               setOpenSide((cur) => (cur === "above" ? null : cur));
             }
           }}
@@ -473,6 +525,7 @@ export function TurnScrubber({
             aria-label={`跳至上一轮（上方共 ${String(turnsAbove.length)} 轮）`}
             onClick={() => jumpToIndex(clampedActiveIndex - 1)}
             onFocus={() => {
+              cancelPendingOpen();
               cancelPendingClose();
               setOpenSide("above");
             }}
@@ -484,21 +537,27 @@ export function TurnScrubber({
           >
             <ChevronUp className="size-3.5" aria-hidden="true" />
           </button>
-          {openSide === "above" ? renderTurnMenu("above", turnsAbove) : null}
+          {openSide === "above"
+            ? renderTurnMenu("above", turnsAboveNearestFirst)
+            : null}
         </div>
       ) : null}
 
-      {/* Bottom extended meridian endpoint (steps to next turn; hover lists all turns below) */}
+      {/* Bottom extended meridian endpoint (steps to next turn; hover lists all turns below, nearest-first) */}
       {turnsBelow.length > 0 ? (
         <div
-          className="pointer-events-auto absolute bottom-2 left-0 flex w-[28px] justify-center"
+          className="pointer-events-auto absolute bottom-3 left-0 flex w-[28px] justify-center"
           onMouseEnter={() => {
-            cancelPendingClose();
-            setOpenSide("below");
+            if (openSide === "below") {
+              cancelPendingClose();
+            } else {
+              scheduleOpen("below");
+            }
           }}
           onMouseLeave={scheduleClose}
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              cancelPendingOpen();
               setOpenSide((cur) => (cur === "below" ? null : cur));
             }
           }}
@@ -509,6 +568,7 @@ export function TurnScrubber({
             aria-label={`跳至下一轮（下方共 ${String(turnsBelow.length)} 轮）`}
             onClick={() => jumpToIndex(clampedActiveIndex + 1)}
             onFocus={() => {
+              cancelPendingOpen();
               cancelPendingClose();
               setOpenSide("below");
             }}

@@ -310,14 +310,23 @@ describe("Extended meridian spine & top/bottom jump endpoints inside ChatStage",
     expect(topEndpoint).toBeTruthy();
     expect(screen.queryByTestId("meridian-endpoint-below")).toBeNull();
 
-    // Hover top endpoint -> reveals jump menu of turns 1..3 with star, branch, memory metadata
+    // Hover top endpoint -> respects 140ms hover-intent delay (no flash on quick click), then reveals nearest-first jump menu
     fireEvent.mouseEnter(topEndpoint);
-    const abovePopover = screen.getByTestId("meridian-popover-above");
+    expect(screen.queryByTestId("meridian-popover-above")).toBeNull();
+    const abovePopover = await screen.findByTestId("meridian-popover-above");
     expect(abovePopover.textContent).toContain("上文 · 3 轮");
     expect(abovePopover.textContent).toContain("第 2 轮");
     expect(abovePopover.textContent).toContain("2 分支");
     expect(abovePopover.textContent).toContain("1 记忆");
     expect(abovePopover.textContent).toContain("排练室的钥匙带了吗");
+    const renderedTurnButtons = Array.from(
+      abovePopover.querySelectorAll<HTMLButtonElement>("[data-testid^='meridian-jump-turn-']"),
+    ).map((el) => el.dataset.testid);
+    expect(renderedTurnButtons).toEqual([
+      "meridian-jump-turn-3",
+      "meridian-jump-turn-2",
+      "meridian-jump-turn-1",
+    ]);
 
     // Jump directly to turn 2 from popover -> scrolls, flashes, shows scroll-to-bottom pill, and enables bottom endpoint
     fireEvent.click(screen.getByTestId("meridian-jump-turn-2"));
@@ -341,10 +350,35 @@ describe("Extended meridian spine & top/bottom jump endpoints inside ChatStage",
       );
     });
 
-    // Jumping to turn 1 hides the top endpoint while keeping bottom endpoint
-    fireEvent.mouseEnter(screen.getByTestId("meridian-endpoint-above"));
+    // Focusing top endpoint opens immediately for keyboard navigation; jumping to turn 1 hides top endpoint
+    fireEvent.focus(screen.getByTestId("meridian-endpoint-above"));
     fireEvent.click(screen.getByTestId("meridian-jump-turn-1"));
     expect(screen.queryByTestId("meridian-endpoint-above")).toBeNull();
     expect(screen.getByTestId("meridian-endpoint-below")).toBeTruthy();
+  });
+
+  it("exposes quick opening/latest shortcuts when > 4 turns exist in a direction", () => {
+    const ancestry: MessageNodeDto[] = [makeNode("g0", "assistant", "开场白")];
+    for (let i = 1; i <= 5; i += 1) {
+      ancestry.push(
+        makeNode(`u${String(i)}`, "user", `第 ${String(i)} 次发言`),
+        makeNode(`a${String(i)}`, "assistant", `第 ${String(i)} 次回应`),
+      );
+    }
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    renderChatStageWithAncestry(ancestry);
+
+    // At turn 6 (5 turns above) -> shows 直达开场 quick jump
+    fireEvent.focus(screen.getByTestId("meridian-endpoint-above"));
+    const jumpStartBtn = screen.getByTestId("meridian-jump-start");
+    expect(jumpStartBtn.textContent).toBe("直达开场");
+    fireEvent.click(jumpStartBtn);
+
+    // Now at turn 1 (5 turns below) -> shows 直达最新 quick jump
+    expect(screen.queryByTestId("meridian-endpoint-above")).toBeNull();
+    fireEvent.focus(screen.getByTestId("meridian-endpoint-below"));
+    expect(screen.getByTestId("meridian-jump-latest").textContent).toBe("直达最新");
   });
 });
