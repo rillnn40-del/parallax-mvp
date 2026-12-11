@@ -37,6 +37,7 @@ import {
   type SearchScope,
   formatScopedEmptySearchText,
 } from "../shared/ScopedSearchInput.tsx";
+import { formatTokenCount } from "../shared/format.ts";
 import { useImeDebouncedSearch } from "../shared/useImeGuard.ts";
 import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 import { LorebookIndexProgressBar } from "./LorebookIndexProgressBar.tsx";
@@ -370,7 +371,7 @@ export function LorebookLibraryView({
       <StageHeader
         left={
           <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-oa-title leading-[1.3] font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
+            <h1 className="truncate text-oa-title leading-[1.3] font-semibold tracking-[-0.01em] text-[var(--oa-ink-1)]">
               世界书
             </h1>
             <span className="oa-tnum shrink-0 font-mono text-oa-ctl text-[var(--oa-ink-3)]">
@@ -590,9 +591,7 @@ export function LorebookLibraryView({
                   <li
                     key={lorebook.id}
                     data-testid={`lorebook-row-${lorebook.id}`}
-                    className={`group -mx-3.5 flex items-center gap-3 rounded-[var(--oa-r-card)] px-3.5 py-3.5 transition-[background-color,opacity] duration-[140ms] hover:bg-[var(--oa-fill)] ${
-                      lorebook.enabled ? "" : "opacity-60"
-                    }`}
+                    className="group -mx-3.5 flex items-center gap-3 rounded-[var(--oa-r-card)] px-3.5 py-3.5 transition-[background-color] duration-[140ms] hover:bg-[var(--oa-fill)]"
                   >
                     <button
                       type="button"
@@ -607,9 +606,20 @@ export function LorebookLibraryView({
                       className="min-w-0 flex-1 text-left focus-visible:outline-offset-4"
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-oa-body font-medium text-[var(--oa-ink-1)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]">
+                        <span
+                          className={`truncate text-oa-body font-medium transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)] ${
+                            lorebook.enabled
+                              ? "text-[var(--oa-ink-1)]"
+                              : "text-[var(--oa-ink-3)]"
+                          }`}
+                        >
                           {lorebook.name}
                         </span>
+                        {!lorebook.enabled ? (
+                          <span className="shrink-0 rounded-[var(--oa-r-in)] bg-[var(--oa-fill-soft)] px-1.5 py-0.5 text-oa-micro text-[var(--oa-ink-3)]">
+                            已停用
+                          </span>
+                        ) : null}
                         <span
                           className={`shrink-0 rounded-[var(--oa-r-in)] px-1.5 py-0.5 text-oa-micro ${
                             boundCharName
@@ -635,7 +645,7 @@ export function LorebookLibraryView({
                           条启用
                         </span>
                         <span>· {LORE_SOURCE_LABELS[lorebook.sourceKind]}</span>
-                        <span>· 预算 {String(lorebook.tokenBudget)} Token</span>
+                        <span>· 预算 {formatTokenCount(lorebook.tokenBudget)}</span>
                       </div>
 
                       {lorebook.description.trim().length > 0 ? (
@@ -681,7 +691,7 @@ export function LorebookLibraryView({
           )}
 
           {lorebooks.length > 0 ? (
-            <p className="mt-8 text-center text-oa-micro text-[var(--oa-ink-4)]">
+            <p className="mt-8 text-center text-oa-micro text-[var(--oa-ink-3)]">
               支持直接将世界书 JSON 文件拖入此页面导入（上限 5 MiB）
             </p>
           ) : null}

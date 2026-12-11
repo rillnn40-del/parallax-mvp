@@ -987,7 +987,7 @@ export function LoreEntryEditView({
             <span className="text-[var(--oa-ink-4)]" aria-hidden="true">
               /
             </span>
-            <h1 className="truncate font-medium text-[var(--oa-ink-1)]">
+            <h1 className="truncate font-semibold text-[var(--oa-ink-1)]">
               {isCreate
                 ? "新增词条"
                 : entry

@@ -759,7 +759,8 @@ describe("WorkspaceShell scoped search and back-navigation restoration", () => {
       expect(screen.queryByTestId("char-card-char_2")).toBeNull();
     });
 
-    fireEvent.click(screen.getByTestId("char-filter-started"));
+    fireEvent.click(screen.getByTestId("char-filter-btn"));
+    fireEvent.click(await screen.findByTestId("char-filter-started"));
     setScrollTop(screen.getByTestId("char-gallery-scroll"), 420);
     fireEvent.click(screen.getByTestId("char-card-char_1"));
     await screen.findByTestId("character-edit-view");
@@ -773,8 +774,14 @@ describe("WorkspaceShell scoped search and back-navigation restoration", () => {
     expect(
       screen.getByTestId("char-search-scope-title").getAttribute("aria-pressed"),
     ).toBe("true");
+    expect(screen.getByTestId("char-chip-status").textContent).toContain(
+      "已开聊",
+    );
+    fireEvent.click(screen.getByTestId("char-filter-btn"));
     expect(
-      screen.getByTestId("char-filter-started").getAttribute("aria-pressed"),
+      (await screen.findByTestId("char-filter-started")).getAttribute(
+        "aria-pressed",
+      ),
     ).toBe("true");
   });
 

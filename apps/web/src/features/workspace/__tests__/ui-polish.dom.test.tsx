@@ -16,11 +16,13 @@ import {
 import { ContextParamsView } from "../context/ContextParamsView.tsx";
 import { ActionTooltipProvider } from "../shared/ActionTooltip.tsx";
 import { AppToastProvider } from "../shared/AppToastProvider.tsx";
+import { formatInteger, formatTokenCount } from "../shared/format.ts";
 import {
   buildSessionDisplayMetaMap,
   dedupeSessionTitle,
   resolveSessionDisplayMeta,
 } from "../shared/sessionLabel.ts";
+import { CommandPalette } from "../shell/CommandPalette.tsx";
 import { WorkspaceSidebar } from "../shell/WorkspaceSidebar.tsx";
 
 vi.mock("@tanstack/react-router", () => ({
@@ -335,9 +337,12 @@ describe("ComposerDock edge shadow, concise placeholder, and shortcut hint", () 
       (screen.getByTestId("composer-textarea") as HTMLTextAreaElement)
         .placeholder,
     ).toBe("回应 雾钟港·灰潮天文台…");
-    expect(screen.getByTestId("composer-shortcut-hint").textContent).toBe(
-      "Enter 发送 · Shift+Enter 换行",
-    );
+    const hintEl = screen.getByTestId("composer-shortcut-hint");
+    expect(hintEl.textContent).toContain("Enter");
+    expect(hintEl.textContent).toContain("发送");
+    expect(hintEl.textContent).toContain("Shift+Enter");
+    expect(hintEl.textContent).toContain("换行");
+    expect(hintEl.querySelectorAll("kbd").length).toBe(2);
 
     rerender(
       <ActionTooltipProvider>
@@ -504,5 +509,125 @@ describe("ContextParamsView stage-enter & GR-06 kept-alive subtab reveal", () =>
     expect(
       (screen.getByTestId("param-input-temperature") as HTMLInputElement).value,
     ).toBe("0.73");
+  });
+});
+
+describe("P0/P1/P2 UI craft regression guards", () => {
+  it("marks disabled focusable ActionTooltip buttons with data-oa-action-tooltip and aria-disabled", () => {
+    render(
+      <ActionTooltipProvider>
+        <ComposerDock
+          sessionId="s_1"
+          characterName="林霖零"
+          isStreaming={false}
+          isAssistStreaming={false}
+          canSend
+          onSend={vi.fn(async () => ({ ok: true }))}
+          onStop={vi.fn()}
+          onStartAssist={vi.fn(async () => ({ ok: true }))}
+          onStopAssist={vi.fn()}
+        />
+      </ActionTooltipProvider>,
+    );
+
+    const sendBtn = screen.getByTestId("composer-send-btn");
+    expect(sendBtn.hasAttribute("data-oa-action-tooltip")).toBe(true);
+    expect(sendBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(sendBtn.hasAttribute("disabled")).toBe(false);
+    expect(sendBtn.getAttribute("aria-description")).toContain("请输入");
+  });
+
+  it("disambiguates same-title sessions in CommandPalette using archive labels without duplicating character name", () => {
+    const s1 = makeSession({
+      id: "s_1",
+      title: CHAR.name,
+      messageCount: 12,
+      createdAtMs: NOW - 2 * HOUR_MS,
+      updatedAtMs: NOW - 2 * HOUR_MS,
+    });
+    const s2 = makeSession({
+      id: "s_2",
+      title: CHAR.name,
+      messageCount: 34,
+      createdAtMs: NOW - HOUR_MS,
+      updatedAtMs: NOW - HOUR_MS,
+    });
+
+    render(
+      <CommandPalette
+        open
+        onOpenChange={vi.fn()}
+        activeSessionId={s2.id}
+        sessions={[s1, s2]}
+        characters={[CHAR]}
+        personas={[PERSONA]}
+        onSelectTarget={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByTestId("command-palette-input");
+    fireEvent.change(input, { target: { value: "存档" } });
+    const options = screen.getAllByRole("option");
+    expect(options.length).toBe(2);
+    expect(options[0]?.textContent).toContain(`${CHAR.name} · 存档 2`);
+    expect(options[0]?.textContent).toContain("34 条消息");
+    expect(options[1]?.textContent).toContain(`${CHAR.name} · 存档 1`);
+    expect(options[1]?.textContent).toContain("12 条消息");
+  });
+
+  it("renders a 32x32 initial monogram badge in ChatStage header when character has no avatar", () => {
+    const session = makeSession({ id: "s_mono", title: CHAR.name });
+    render(
+      <AppToastProvider>
+        <ActionTooltipProvider>
+          <ChatStage
+            sessionId={session.id}
+            sessionDetail={makeDetail(session)}
+            isInitialLoading={false}
+            isError={false}
+            onRetryLoad={vi.fn()}
+            character={CHAR}
+            persona={PERSONA}
+            hasConnectedProvider
+            memories={[]}
+            pendingExtractionCount={0}
+            serverOffsetMs={0}
+            streamEntry={null}
+            isAssistStreaming={false}
+            showMarginNotes={false}
+            onToggleMarginNotes={vi.fn()}
+            flashNodeId={null}
+            onOpenContext={vi.fn()}
+            onOpenPersonaPicker={vi.fn()}
+            onSendTurn={vi.fn(async () => ({ ok: true }))}
+            onStopTurn={vi.fn()}
+            onStartAssist={vi.fn(async () => ({ ok: true }))}
+            onStopAssist={vi.fn()}
+            onSwipeNode={vi.fn()}
+            onContinueNode={vi.fn()}
+            onEditNode={vi.fn(async () => true)}
+            onToggleStar={vi.fn()}
+            onSelectBranch={vi.fn()}
+            onSwitchGreeting={vi.fn()}
+            onForkFromNode={vi.fn()}
+            onLoopForkFromNode={vi.fn(async () => true)}
+            onDeleteSubtree={vi.fn(async () => true)}
+            onDismissAborted={vi.fn()}
+          />
+        </ActionTooltipProvider>
+      </AppToastProvider>,
+    );
+
+    expect(screen.queryByTestId("chat-header-avatar")).toBeNull();
+    const fallback = screen.getByTestId("chat-header-avatar-fallback");
+    expect(fallback.textContent).toBe(CHAR.name.slice(0, 1));
+    expect(fallback.className).toContain("size-8");
+  });
+
+  it("formats thousands-separated integers and Token counts consistently", () => {
+    expect(formatInteger(12288)).toBe("12,288");
+    expect(formatInteger(3802)).toBe("3,802");
+    expect(formatTokenCount(32768)).toBe("32,768 Token");
+    expect(formatTokenCount(0)).toBe("0 Token");
   });
 });

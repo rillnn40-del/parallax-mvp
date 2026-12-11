@@ -36,7 +36,7 @@ import {
   MeridianReticle,
   getMemoryPhaseMeta,
 } from "../shared/Motifs.tsx";
-import { OaButton, copyTextWithFallback } from "../shared/Primitives.tsx";
+import { OaButton, OaKbd, copyTextWithFallback } from "../shared/Primitives.tsx";
 import { MEMORY_EPISTEMIC_LABELS } from "../shared/copy.ts";
 import { useImeGuard } from "../shared/useImeGuard.ts";
 import { DiagnosticEmptyCard } from "./DiagnosticEmptyCard.tsx";
@@ -923,7 +923,14 @@ export const TurnRow = memo(function TurnRow({
                   void commitInlineEdit();
                 }}
               >
-                {savingEdit ? "保存中…" : "保存 Ctrl+Enter"}
+                {savingEdit ? (
+                  "保存中…"
+                ) : (
+                  <>
+                    <span>保存</span>
+                    <OaKbd tone="inverted">Ctrl+Enter</OaKbd>
+                  </>
+                )}
               </OaButton>
             </div>
           </div>

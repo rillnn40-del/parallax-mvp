@@ -1,7 +1,6 @@
 import type { CharacterDto, SessionSummaryDto } from "@parallax/shared";
 import {
   AlertCircle,
-  BookOpen,
   ChevronRight,
   Plus,
   Upload,
@@ -9,15 +8,23 @@ import {
 } from "lucide-react";
 import {
   type DragEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import {
+  type ActiveFilterChip,
+  ActiveFilterStrip,
+  FilterPopover,
+  FilterPopoverGroup,
+} from "../shared/FilterPopover.tsx";
 import { CassiniArcs, KeplerMark } from "../shared/Motifs.tsx";
 import {
   DelayedSkeleton,
   OaButton,
+  OaSwitch,
   SegmentedControl,
   StageHeader,
 } from "../shared/Primitives.tsx";
@@ -71,10 +78,19 @@ const LAYOUT_OPTIONS = [
 ] as const;
 
 const CHAR_SEARCH_PLACEHOLDERS: Readonly<Record<SearchScope, string>> = {
-  all: "搜索角色名称、设定内容、标签或作者…",
+  all: "搜索角色、设定或标签…",
   title: "仅搜索角色名称…",
-  content: "仅搜索简述、设定、开场白、标签或作者…",
+  content: "仅搜索设定、开场白或标签…",
 };
+
+const CHAR_STATUS_OPTIONS: ReadonlyArray<{
+  readonly value: CharacterStatusFilter;
+  readonly label: string;
+}> = [
+  { value: "all", label: "全部" },
+  { value: "started", label: "已开聊" },
+  { value: "unstarted", label: "未开聊" },
+];
 
 function CharacterPortrait({
   character,
@@ -191,6 +207,39 @@ export function CharacterGalleryView({
     }
     return counts;
   }, [sessions]);
+
+  const statusCounts = useMemo(() => {
+    let started = 0;
+    let unstarted = 0;
+    for (const ch of characters) {
+      if ((sessionCountByChar.get(ch.id) ?? 0) > 0) {
+        started += 1;
+      } else {
+        unstarted += 1;
+      }
+    }
+    return { all: characters.length, started, unstarted };
+  }, [characters, sessionCountByChar]);
+
+  const activeFilterChips = useMemo<ActiveFilterChip[]>(() => {
+    const chips: ActiveFilterChip[] = [];
+    if (statusFilter !== "all") {
+      const label =
+        CHAR_STATUS_OPTIONS.find((o) => o.value === statusFilter)?.label ??
+        statusFilter;
+      chips.push({
+        key: "status",
+        label,
+        testId: "char-chip-status",
+        onRemove: () => setStatusFilter("all"),
+      });
+    }
+    return chips;
+  }, [statusFilter]);
+
+  const resetFilters = useCallback(() => {
+    setStatusFilter("all");
+  }, []);
 
   const trimmedQuery = search.debouncedValue.trim();
   const normalizedQuery = trimmedQuery.toLowerCase();
@@ -320,7 +369,7 @@ export function CharacterGalleryView({
         wide
         left={
           <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-oa-title leading-[1.3] font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
+            <h1 className="truncate text-oa-title leading-[1.3] font-semibold tracking-[-0.01em] text-[var(--oa-ink-1)]">
               角色卡
             </h1>
             <span className="oa-tnum shrink-0 font-mono text-oa-ctl text-[var(--oa-ink-3)]">
@@ -360,75 +409,72 @@ export function CharacterGalleryView({
         className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-16 sm:px-8"
       >
         <div className="oa-optical-col oa-col-wide">
-          {/* Search & persisted layout controls */}
-          <div className="mb-6 flex flex-wrap items-center gap-3">
-            <ScopedSearchInput
-              value={search.inputValue}
-              onValueChange={search.setInputValue}
-              onClear={() => search.setImmediate("")}
-              scope={searchScope}
-              onScopeChange={setSearchScope}
-              ime={search.ime}
-              ariaLabel="搜索角色卡"
-              scopeAriaLabel="角色卡搜索范围"
-              placeholder={CHAR_SEARCH_PLACEHOLDERS[searchScope]}
-              inputTestId="char-gallery-search"
-              scopeTestIdPrefix="char-search-scope"
-            />
-            <div
-              role="group"
-              aria-label="按开聊状态筛选角色"
-              className="flex items-center gap-1"
-            >
-              {(
-                [
-                  { value: "all", label: "全部" },
-                  { value: "started", label: "已开聊" },
-                  { value: "unstarted", label: "未开聊" },
-                ] as const
-              ).map((opt) => {
-                const active = statusFilter === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    data-testid={`char-filter-${opt.value}`}
-                    aria-pressed={active}
-                    onClick={() => setStatusFilter(opt.value)}
-                    className={`rounded-full px-2.5 py-1 text-oa-meta transition-[background-color,color] duration-[120ms] ${
-                      active
-                        ? "bg-[var(--oa-gold-soft)] font-medium text-[var(--oa-gold)]"
-                        : "text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill-soft)] hover:text-[var(--oa-ink-1)]"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
+          {/* Unified single-row search, anchored filter popover, and layout switcher */}
+          <div className="mb-6 space-y-2.5">
+            <div className="flex flex-wrap items-stretch gap-2 sm:flex-nowrap">
+              <ScopedSearchInput
+                value={search.inputValue}
+                onValueChange={search.setInputValue}
+                onClear={() => search.setImmediate("")}
+                scope={searchScope}
+                onScopeChange={setSearchScope}
+                ime={search.ime}
+                ariaLabel="搜索角色卡"
+                scopeAriaLabel="角色卡搜索范围"
+                placeholder={CHAR_SEARCH_PLACEHOLDERS[searchScope]}
+                inputTestId="char-gallery-search"
+                scopeTestIdPrefix="char-search-scope"
+              />
+              <FilterPopover
+                activeCount={activeFilterChips.length}
+                onReset={resetFilters}
+                ariaLabel="筛选角色卡"
+                triggerTestId="char-filter-btn"
+                popupTestId="char-filter-popover"
+                resetTestId="char-filter-reset"
+                footer={
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-oa-meta text-[var(--oa-ink-2)]">
+                      显示卡片简述
+                    </span>
+                    <OaSwitch
+                      testId="char-blurb-toggle"
+                      ariaLabel="显示卡片简述"
+                      checked={showBlurb}
+                      onCheckedChange={() => handleToggleBlurb()}
+                    />
+                  </div>
+                }
+              >
+                <FilterPopoverGroup
+                  label="开聊状态"
+                  value={statusFilter}
+                  defaultValue="all"
+                  onChange={setStatusFilter}
+                  options={CHAR_STATUS_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: opt.label,
+                    count: statusCounts[opt.value],
+                    testId: `char-filter-${opt.value}`,
+                  }))}
+                />
+              </FilterPopover>
               <SegmentedControl
                 value={layout}
                 options={LAYOUT_OPTIONS}
                 onChange={handleLayoutChange}
                 ariaLabel="角色卡排列方式"
                 compact
+                className="shrink-0 self-center"
               />
-              <button
-                type="button"
-                data-testid="char-blurb-toggle"
-                aria-pressed={showBlurb}
-                onClick={handleToggleBlurb}
-                className={`inline-flex h-8 items-center rounded-[var(--oa-r-ctl)] border px-3 text-oa-ctl transition-[background-color,border-color,color] duration-[140ms] ${
-                  showBlurb
-                    ? "border-[var(--oa-gold-line)] bg-[var(--oa-gold-soft)] text-[var(--oa-gold)]"
-                    : "border-[var(--oa-line-soft)] text-[var(--oa-ink-3)] hover:border-[var(--oa-line-hover)] hover:text-[var(--oa-ink-1)]"
-                }`}
-              >
-                简述
-              </button>
             </div>
+
+            <ActiveFilterStrip
+              chips={activeFilterChips}
+              summary={`显示 ${String(filtered.length)} / ${String(characters.length)} 位`}
+              onClear={resetFilters}
+              clearTestId="char-filter-strip-clear"
+            />
           </div>
 
           {importError ? (
@@ -554,25 +600,27 @@ export function CharacterGalleryView({
                     >
                       <div className="relative aspect-[3/4] w-full overflow-hidden rounded-[var(--oa-r-card)] border border-[var(--oa-line-soft)] bg-[var(--oa-field)] transition-[border-color] duration-[140ms] group-hover:border-[var(--oa-line-hover)]">
                         <CharacterPortrait character={ch} variant="card" />
-                        {ch.embeddedBookEntryCount > 0 ? (
-                          <span
-                            title={`内置 ${String(ch.embeddedBookEntryCount)} 条世界书词条`}
-                            className="oa-tnum absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full border border-[var(--oa-line)] bg-[var(--oa-canvas)]/82 px-2 py-0.5 font-mono text-oa-micro text-[var(--oa-ink-2)]"
-                          >
-                            <BookOpen className="size-3" aria-hidden="true" />
-                            <span>{String(ch.embeddedBookEntryCount)}</span>
-                          </span>
-                        ) : null}
                       </div>
 
-                      <div className="mt-2.5 flex items-baseline justify-between gap-2 px-0.5">
-                        <span className="truncate text-oa-body font-medium text-[var(--oa-ink-1)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]">
+                      <div className="mt-2.5 px-0.5">
+                        <p
+                          title={ch.name}
+                          className="truncate text-oa-body font-medium text-[var(--oa-ink-1)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]"
+                        >
                           {ch.name}
-                        </span>
-                        {sessCount > 0 ? (
-                          <span className="oa-tnum shrink-0 font-mono text-oa-micro text-[var(--oa-ink-3)]">
-                            {String(sessCount)} 对话
-                          </span>
+                        </p>
+                        {sessCount > 0 || ch.embeddedBookEntryCount > 0 ? (
+                          <p className="oa-tnum mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-oa-micro text-[var(--oa-ink-3)]">
+                            {sessCount > 0 ? (
+                              <span>{String(sessCount)} 对话</span>
+                            ) : null}
+                            {sessCount > 0 && ch.embeddedBookEntryCount > 0 ? (
+                              <span aria-hidden="true">·</span>
+                            ) : null}
+                            {ch.embeddedBookEntryCount > 0 ? (
+                              <span>{String(ch.embeddedBookEntryCount)} 词条</span>
+                            ) : null}
+                          </p>
                         ) : null}
                       </div>
 
@@ -652,7 +700,7 @@ export function CharacterGalleryView({
           )}
 
           {characters.length > 0 ? (
-            <p className="mt-8 text-center text-oa-micro text-[var(--oa-ink-4)]">
+            <p className="mt-8 text-center text-oa-micro text-[var(--oa-ink-3)]">
               支持直接将 PNG / JSON 角色卡拖入此页面导入（上限 20 MB）
             </p>
           ) : null}

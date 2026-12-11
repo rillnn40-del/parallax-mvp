@@ -186,8 +186,13 @@
     font-family: var(--oa-font-sans);
     font-size: var(--oa-text-body);
     line-height: 1.55;
+    line-break: strict;
     -webkit-font-smoothing: antialiased;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  .lucide {
+    stroke-width: 1.65;
   }
 
   #root {
@@ -233,14 +238,21 @@
   }
 }
 
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+  }
 }
 
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -407,6 +419,10 @@
 
 .oa-dock-fade {
   background: linear-gradient(to bottom, transparent, var(--oa-canvas));
+}
+
+.oa-rail-bottom-fade {
+  background: linear-gradient(to bottom, transparent, var(--oa-rail));
 }
 
 /* ==========================================================================
@@ -646,6 +662,20 @@
     min-width: 40px;
     min-height: 40px;
   }
+}
+
+/* Base UI focusableWhenDisabled buttons remove native `disabled` and set `aria-disabled` / `data-disabled`. */
+[data-oa-action-tooltip][aria-disabled="true"],
+[data-oa-action-tooltip][data-disabled] {
+  cursor: not-allowed;
+  opacity: 0.38;
+}
+
+[data-oa-action-tooltip][aria-disabled="true"]:hover,
+[data-oa-action-tooltip][data-disabled]:hover,
+[data-oa-action-tooltip][aria-disabled="true"]:active,
+[data-oa-action-tooltip][data-disabled]:active {
+  transform: none;
 }
 
 /* ==========================================================================

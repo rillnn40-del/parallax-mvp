@@ -250,6 +250,28 @@ export function OaBadge({
   );
 }
 
+export function OaKbd({
+  tone = "neutral",
+  className = "",
+  children,
+}: {
+  readonly tone?: "neutral" | "inverted";
+  readonly className?: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <kbd
+      className={`inline-flex shrink-0 items-center rounded-[var(--oa-r-in)] border px-1.5 py-0.5 font-mono text-[11px] leading-none ${
+        tone === "inverted"
+          ? "border-current/25 opacity-75"
+          : "border-[var(--oa-line-soft)] bg-[var(--oa-fill-soft)] text-[var(--oa-ink-3)]"
+      } ${className}`}
+    >
+      {children}
+    </kbd>
+  );
+}
+
 export function DelayedSkeleton({
   className = "h-4 w-full",
 }: {

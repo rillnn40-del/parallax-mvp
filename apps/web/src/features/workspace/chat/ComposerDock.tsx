@@ -1,6 +1,7 @@
-import { ArrowUp, Compass, Sparkles, Square } from "lucide-react";
+import { ArrowUp, Compass, Feather, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
+import { OaKbd } from "../shared/Primitives.tsx";
 import { workspaceStorage } from "../shared/storage.ts";
 import { useImeGuard } from "../shared/useImeGuard.ts";
 
@@ -417,13 +418,13 @@ export function ComposerDock({
                 onClick={() => {
                   void handleAssistClick();
                 }}
-                className={`inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-oa-meta transition-[background-color,color] duration-[140ms] disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-oa-meta transition-[background-color,color] duration-[140ms] disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-[var(--oa-ink-3)] ${
                   isAssistStreaming
                     ? "bg-[var(--oa-cyan-soft)] text-[var(--oa-cyan)]"
                     : "text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
                 }`}
               >
-                <Sparkles className="size-3" aria-hidden="true" />
+                <Feather className="size-3.5" aria-hidden="true" />
                 <span>{isAssistStreaming ? "停止帮写" : "帮写"}</span>
               </ActionTooltip>
             </div>
@@ -433,9 +434,13 @@ export function ComposerDock({
               {!isStreaming ? (
                 <span
                   data-testid="composer-shortcut-hint"
-                  className="hidden text-oa-micro text-[var(--oa-ink-4)] sm:inline"
+                  className="hidden items-center gap-1 text-oa-micro text-[var(--oa-ink-3)] sm:inline-flex"
                 >
-                  Enter 发送 · Shift+Enter 换行
+                  <OaKbd>Enter</OaKbd>
+                  <span>发送</span>
+                  <span aria-hidden="true">·</span>
+                  <OaKbd>Shift+Enter</OaKbd>
+                  <span>换行</span>
                 </span>
               ) : null}
               {isStreaming ? (
@@ -458,7 +463,7 @@ export function ComposerDock({
                   onClick={() => {
                     void handleSubmit();
                   }}
-                  className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--oa-btn-bg)] text-[var(--oa-btn-fg)] transition-[background-color,transform,opacity] duration-[120ms] hover:bg-[var(--oa-btn-bg-hover)] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35"
+                  className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--oa-btn-bg)] text-[var(--oa-btn-fg)] transition-[background-color,transform,opacity] duration-[120ms] hover:bg-[var(--oa-btn-bg-hover)] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35 aria-disabled:hover:bg-[var(--oa-btn-bg)]"
                 >
                   <ArrowUp className="size-4 stroke-[2.2]" aria-hidden="true" />
                 </ActionTooltip>

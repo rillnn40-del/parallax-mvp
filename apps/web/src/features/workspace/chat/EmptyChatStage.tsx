@@ -128,7 +128,7 @@ export function EmptyChatStage({
           </div>
 
           <div className="relative z-[var(--oa-z-base)] w-full max-w-lg text-center">
-            <h1 className="text-[24px] font-medium text-[var(--oa-ink-1)]">
+            <h1 className="text-[24px] font-semibold text-[var(--oa-ink-1)]">
               校准观测仪，开启第一条世界线
             </h1>
             <p className="mt-2.5 text-oa-body leading-relaxed text-[var(--oa-ink-3)]">
@@ -262,7 +262,7 @@ export function EmptyChatStage({
 
         <div className="oa-optical-col oa-col relative z-[var(--oa-z-base)]">
           <div className="mb-8">
-            <h1 className="text-[22px] font-medium text-[var(--oa-ink-1)]">
+            <h1 className="text-[22px] font-semibold text-[var(--oa-ink-1)]">
               开启新的世界线
             </h1>
             <p className="mt-1.5 text-oa-ctl text-[var(--oa-ink-3)]">

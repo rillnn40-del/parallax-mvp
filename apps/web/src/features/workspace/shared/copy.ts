@@ -18,7 +18,7 @@ export const MEMORY_EPISTEMIC_BELIEF_HINT =
 
 export const MEMORY_CATEGORY_LABELS: Readonly<Record<MemoryCategory, string>> = {
   episodic: "情节记忆",
-  fact: "背景事实",
+  fact: "事实",
   relationship: "人物关系",
   world_state: "世界状态",
 };
@@ -119,12 +119,24 @@ export const REASONING_EFFORT_PILL_OPTIONS: ReadonlyArray<{
   { value: "high", key: "high", label: REASONING_EFFORT_LABELS.high },
 ];
 
+export const REASONING_EFFORT_PILL_LABELS: Readonly<
+  Record<ReasoningEffort, string>
+> = {
+  auto: "自动推理",
+  off: "关闭推理",
+  minimal: "极简推理",
+  low: "推理·低",
+  medium: "推理·中",
+  high: "推理·高",
+  xhigh: "极高推理",
+};
+
 export function getReasoningEffortPillLabel(
   effort: ReasoningEffort | undefined,
 ): string {
   return effort === undefined
     ? REASONING_EFFORT_FOLLOW_MODEL_LABEL
-    : REASONING_EFFORT_LABELS[effort];
+    : REASONING_EFFORT_PILL_LABELS[effort];
 }
 
 export const LOREBOOK_STATIC_PREFIX_TITLE = "静态前缀策略";

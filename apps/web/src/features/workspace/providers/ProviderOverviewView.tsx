@@ -182,6 +182,16 @@ export function ProviderOverviewView({
     return map;
   }, [slots]);
 
+  const boundProviderIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of slots) {
+      if (s.providerId) {
+        set.add(s.providerId);
+      }
+    }
+    return set;
+  }, [slots]);
+
   const providerById = useMemo(() => {
     const map = new Map<string, ProviderProfileDto>();
     for (const p of providers) {
@@ -326,7 +336,7 @@ export function ProviderOverviewView({
       <StageHeader
         left={
           <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-oa-title leading-[1.3] font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
+            <h1 className="truncate text-oa-title leading-[1.3] font-semibold tracking-[-0.01em] text-[var(--oa-ink-1)]">
               模型连接
             </h1>
             <span className="oa-tnum shrink-0 font-mono text-oa-ctl text-[var(--oa-ink-3)]">
@@ -396,7 +406,7 @@ export function ProviderOverviewView({
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
-                    <h2 className="text-oa-lead font-medium text-[var(--oa-ink-1)]">
+                    <h2 className="text-oa-lead font-semibold text-[var(--oa-ink-1)]">
                       功能槽位绑定
                     </h2>
                     <p className="mt-0.5 text-oa-meta text-[var(--oa-ink-3)]">
@@ -474,14 +484,6 @@ export function ProviderOverviewView({
                             <span className="text-oa-body font-medium text-[var(--oa-ink-1)]">
                               {meta.label}
                             </span>
-                            {fallbackBadgeText && !isDirectorSlot ? (
-                              <span
-                                data-testid={`slot-${meta.slot}-fallback`}
-                                className="inline-flex items-center rounded-full bg-[var(--oa-fill)] px-2 py-0.5 text-oa-micro text-[var(--oa-ink-2)]"
-                              >
-                                {fallbackBadgeText}
-                              </span>
-                            ) : null}
                             {unsupportedSummary ? (
                               <ActionTooltip
                                 disabled={allProvidersUnsupported}
@@ -582,9 +584,7 @@ export function ProviderOverviewView({
                             placeholder={
                               boundProvider
                                 ? "搜索或输入模型标识…"
-                                : meta.emptyFallback
-                                  ? meta.emptyFallback
-                                  : "请先选择端点"
+                                : "选择端点后配置模型"
                             }
                             allowClear={false}
                             onChange={(nextVal) =>
@@ -649,7 +649,7 @@ export function ProviderOverviewView({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="text-oa-lead font-medium text-[var(--oa-ink-1)]">
+                    <h2 className="text-oa-lead font-semibold text-[var(--oa-ink-1)]">
                       端点清单
                     </h2>
                     <p className="mt-0.5 text-oa-meta text-[var(--oa-ink-3)]">
@@ -798,16 +798,33 @@ export function ProviderOverviewView({
                             className="min-w-0 flex-1 text-left focus-visible:outline-offset-4"
                           >
                             <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                aria-hidden="true"
-                                className={`size-2 shrink-0 rounded-full ${
-                                  probe
-                                    ? probe.ok
-                                      ? "bg-[var(--oa-ok)]"
-                                      : "bg-[var(--oa-danger)]"
-                                    : "bg-[var(--oa-ink-4)]"
-                                }`}
-                              />
+                              {(() => {
+                                const isBound = boundProviderIdSet.has(
+                                  provider.id,
+                                );
+                                const statusTitle = probe
+                                  ? probe.ok
+                                    ? "探测正常"
+                                    : "探测异常"
+                                  : isBound
+                                    ? "已绑定槽位（尚未探测）"
+                                    : "尚未探测";
+                                return (
+                                  <span
+                                    title={statusTitle}
+                                    aria-hidden="true"
+                                    className={`size-2 shrink-0 rounded-full ${
+                                      probe
+                                        ? probe.ok
+                                          ? "bg-[var(--oa-ok)]"
+                                          : "bg-[var(--oa-danger)]"
+                                        : isBound
+                                          ? "border-[1.5px] border-[var(--oa-ok)]/70 bg-transparent"
+                                          : "border border-[var(--oa-line)] bg-transparent"
+                                    }`}
+                                  />
+                                );
+                              })()}
                               <span className="truncate text-oa-body font-medium text-[var(--oa-ink-1)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]">
                                 {provider.name}
                               </span>

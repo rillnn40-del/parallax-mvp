@@ -356,15 +356,15 @@ export function formatCalibratedRelativeTime(
     return "刚刚";
   }
   if (elapsedSeconds < 60) {
-    return `${String(elapsedSeconds)}s`;
+    return `${String(elapsedSeconds)} 秒前`;
   }
   const minutes = Math.floor(elapsedSeconds / 60);
   if (minutes < 60) {
-    return `${String(minutes)}m`;
+    return `${String(minutes)} 分钟前`;
   }
   const hours = Math.floor(minutes / 60);
   if (hours < 24) {
-    return `${String(hours)}h`;
+    return `${String(hours)} 小时前`;
   }
   const days = Math.floor(hours / 24);
   if (days === 1) {

@@ -251,12 +251,12 @@ const MARKDOWN_COMPONENTS: Components = {
     <li className="leading-[1.85]">{mapVoiceChildren(children)}</li>
   ),
   h1: ({ children }) => (
-    <h1 className="mt-5 mb-2 font-sans text-oa-title font-medium text-[var(--oa-ink-1)] first:mt-0">
+    <h1 className="mt-5 mb-2 font-sans text-oa-title font-semibold text-[var(--oa-ink-1)] first:mt-0">
       {children}
     </h1>
   ),
   h2: ({ children }) => (
-    <h2 className="mt-4 mb-2 font-sans text-oa-prose font-medium text-[var(--oa-ink-1)] first:mt-0">
+    <h2 className="mt-4 mb-2 font-sans text-oa-prose font-semibold text-[var(--oa-ink-1)] first:mt-0">
       {children}
     </h2>
   ),

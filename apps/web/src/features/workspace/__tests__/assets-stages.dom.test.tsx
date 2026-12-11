@@ -352,7 +352,8 @@ describe("Step R3 narrative asset drill-down views", () => {
     expect(await screen.findByTestId("char-list-row")).toBeTruthy();
     expect(window.localStorage.getItem("parallax.charLayout")).toBe("row");
 
-    fireEvent.click(screen.getByTestId("char-blurb-toggle"));
+    fireEvent.click(screen.getByTestId("char-filter-btn"));
+    fireEvent.click(await screen.findByTestId("char-blurb-toggle"));
     expect(screen.queryByTestId("char-blurb-char_1")).toBeNull();
     expect(window.localStorage.getItem("parallax.charShowBlurb")).toBe("false");
 

@@ -971,7 +971,7 @@ describe("Step R4 engine stages (presets, providers, context & params)", () => {
     expect(
       (screen.getByTestId("param-input-maxTokens") as HTMLInputElement)
         .placeholder,
-    ).toBe("默认 12288");
+    ).toBe("默认 12,288");
 
     // Dead executionMode dropdown is retired in favor of Pi-native toolRetrievalArm.
     expect(screen.queryByTestId("param-select-executionMode")).toBeNull();

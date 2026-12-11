@@ -209,7 +209,7 @@ export function MemoryStage({
       <StageHeader
         left={
           <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-oa-title leading-[1.3] font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
+            <h1 className="truncate text-oa-title leading-[1.3] font-semibold tracking-[-0.01em] text-[var(--oa-ink-1)]">
               记忆与星图
             </h1>
             <span className="oa-tnum shrink-0 font-mono text-oa-ctl text-[var(--oa-ink-3)]">
@@ -298,11 +298,10 @@ export function MemoryStage({
                   </button>
                 );
               })}
-              {hasRawGraphNodes ? (
+              {hasRawGraphNodes && phaseFilter !== "all" ? (
                 <span className="oa-tnum ml-auto font-mono text-oa-micro text-[var(--oa-ink-3)]">
-                  {phaseFilter !== "all"
-                    ? `显示 ${String(filteredPayload?.nodes.length ?? 0)} / ${String(stage.graphPayload?.nodes.length ?? 0)}`
-                    : `${String(activeCount)} 活跃 · ${String(stage.graphPayload?.edges.length ?? 0)} 关联`}
+                  显示 {String(filteredPayload?.nodes.length ?? 0)} /{" "}
+                  {String(stage.graphPayload?.nodes.length ?? 0)}
                 </span>
               ) : null}
             </div>

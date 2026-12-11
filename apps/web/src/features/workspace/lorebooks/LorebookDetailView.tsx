@@ -60,6 +60,7 @@ import {
   type SearchScope,
   formatScopedEmptySearchText,
 } from "../shared/ScopedSearchInput.tsx";
+import { formatTokenCount } from "../shared/format.ts";
 import { parseIntegerDraft } from "../shared/numberDraft.ts";
 import { useImeDebouncedSearch } from "../shared/useImeGuard.ts";
 import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
@@ -526,7 +527,7 @@ function LorebookMetaFormBody({
             htmlFor="lorebook-token-budget"
             className="mb-1.5 block text-oa-meta text-[var(--oa-ink-3)]"
           >
-            单书 Token 预算（64 – 32768）
+            单书 Token 预算（64 – 32,768）
           </label>
           <OaInput
             id="lorebook-token-budget"
@@ -933,7 +934,7 @@ export function LorebookDetailView({
             <span className="text-[var(--oa-ink-4)]" aria-hidden="true">
               /
             </span>
-            <h1 className="truncate font-medium text-[var(--oa-ink-1)]">
+            <h1 className="truncate font-semibold text-[var(--oa-ink-1)]">
               {isCreate ? "新建世界书" : (lorebook?.name ?? "世界书详情")}
             </h1>
             {!isCreate && lorebook ? (
@@ -1038,7 +1039,7 @@ export function LorebookDetailView({
                     </span>
                     <span className="oa-tnum">
                       · 扫描深度 {String(lorebook.scanDepth)} 轮 · 预算{" "}
-                      {String(lorebook.tokenBudget)} Token
+                      {formatTokenCount(lorebook.tokenBudget)}
                     </span>
                     {!lorebook.enabled ? (
                       <OaBadge tone="warn">已停用</OaBadge>
@@ -1227,7 +1228,24 @@ export function LorebookDetailView({
                       data-compact={isCompact ? "true" : "false"}
                       className="divide-y divide-[var(--oa-rule)]"
                     >
-                      {visibleEntries.map((entry) => {
+                      {(() => {
+                        const orderFreq = new Map<number, number>();
+                        for (const item of lorebook.entries) {
+                          orderFreq.set(
+                            item.insertionOrder,
+                            (orderFreq.get(item.insertionOrder) ?? 0) + 1,
+                          );
+                        }
+                        let dominantOrder = 20;
+                        let maxFreq = 0;
+                        for (const [ord, freq] of orderFreq.entries()) {
+                          if (freq > maxFreq) {
+                            maxFreq = freq;
+                            dominantOrder = ord;
+                          }
+                        }
+                        const hasVariedOrders = orderFreq.size > 1;
+                        return visibleEntries.map((entry) => {
                         const title = getLoreEntryDisplayTitle(entry);
                         const preview = formatLoreEntryPreview(entry.content);
                         const shownKeys = entry.keys.slice(0, 3);
@@ -1235,13 +1253,16 @@ export function LorebookDetailView({
                           0,
                           entry.keys.length - shownKeys.length,
                         );
+                        const showOrder =
+                          hasVariedOrders &&
+                          entry.insertionOrder !== dominantOrder;
                         return (
                           <li
                             key={entry.id}
                             data-testid={`lore-entry-row-${entry.id}`}
-                            className={`group -mx-3.5 flex items-center gap-3 rounded-[var(--oa-r-card)] px-3.5 transition-[background-color,opacity] duration-[140ms] hover:bg-[var(--oa-fill)] ${
+                            className={`group -mx-3.5 flex items-center gap-3 rounded-[var(--oa-r-card)] px-3.5 transition-[background-color] duration-[140ms] hover:bg-[var(--oa-fill)] ${
                               isCompact ? "py-2" : "py-3"
-                            } ${entry.enabled ? "" : "opacity-55"}`}
+                            }`}
                           >
                             <button
                               type="button"
@@ -1257,9 +1278,20 @@ export function LorebookDetailView({
                               className="min-w-0 flex-1 text-left focus-visible:outline-offset-4"
                             >
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                <span className="truncate text-oa-body font-medium text-[var(--oa-ink-1)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]">
+                                <span
+                                  className={`truncate text-oa-body font-medium transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)] ${
+                                    entry.enabled
+                                      ? "text-[var(--oa-ink-1)]"
+                                      : "text-[var(--oa-ink-3)]"
+                                  }`}
+                                >
                                   {title}
                                 </span>
+                                {!entry.enabled ? (
+                                  <span className="shrink-0 rounded-[var(--oa-r-in)] bg-[var(--oa-fill-soft)] px-1.5 py-0.5 text-oa-micro text-[var(--oa-ink-3)]">
+                                    已停用
+                                  </span>
+                                ) : null}
                                 {entry.constant ? (
                                   <span className="shrink-0 rounded-[var(--oa-r-in)] bg-[var(--oa-gold-soft)] px-1.5 py-0.5 text-oa-micro text-[var(--oa-gold)]">
                                     常驻
@@ -1283,9 +1315,11 @@ export function LorebookDetailView({
                                     +{String(extraKeys)}
                                   </span>
                                 ) : null}
-                                <span className="oa-tnum ml-auto hidden font-mono text-oa-micro text-[var(--oa-ink-4)] sm:inline">
-                                  #{String(entry.insertionOrder)}
-                                </span>
+                                {showOrder ? (
+                                  <span className="oa-tnum ml-auto hidden font-mono text-oa-micro text-[var(--oa-ink-3)] sm:inline">
+                                    #{String(entry.insertionOrder)}
+                                  </span>
+                                ) : null}
                               </div>
                               {!isCompact && preview.length > 0 ? (
                                 <p className="mt-1 line-clamp-2 text-oa-meta leading-relaxed text-[var(--oa-ink-3)]">
@@ -1312,7 +1346,8 @@ export function LorebookDetailView({
                             />
                           </li>
                         );
-                      })}
+                      });
+                      })()}
                     </ul>
 
                     {remainingCount > 0 ? (

@@ -87,7 +87,7 @@ export function EditStageScaffold({
             <span className="text-[var(--oa-ink-4)]" aria-hidden="true">
               /
             </span>
-            <h1 className="truncate font-medium text-[var(--oa-ink-1)]">
+            <h1 className="truncate font-semibold text-[var(--oa-ink-1)]">
               {title}
             </h1>
           </div>

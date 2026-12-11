@@ -649,7 +649,7 @@ export function ChatStage({
       {/* Unified quiet chat header: zero-jump classic/live alignment */}
       <StageHeader
         left={
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-3">
             {character?.hasAvatar && character.avatarUrl ? (
               <img
                 src={character.avatarUrl}
@@ -658,10 +658,18 @@ export function ChatStage({
                 data-testid="chat-header-avatar"
                 className="size-8 shrink-0 rounded-[var(--oa-r-ctl)] border border-[var(--oa-line-soft)] object-cover object-top"
               />
-            ) : null}
+            ) : (
+              <span
+                aria-hidden="true"
+                data-testid="chat-header-avatar-fallback"
+                className="inline-flex size-8 shrink-0 items-center justify-center rounded-[var(--oa-r-ctl)] border border-[var(--oa-gold-line)]/60 bg-[var(--oa-gold-soft)] text-oa-ctl font-medium text-[var(--oa-gold)]"
+              >
+                {characterName.trim().slice(0, 1) || "角"}
+              </span>
+            )}
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="truncate text-oa-title leading-[1.3] font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
+                <h1 className="truncate text-oa-title leading-[1.3] font-semibold tracking-[-0.01em] text-[var(--oa-ink-1)]">
                   {sessionDetail
                     ? dedupeSessionTitle(sessionDetail.session.title) ||
                       characterName
@@ -945,7 +953,7 @@ export function ChatStage({
                       <span>{reasoningLabel}</span>
                     </div>
                     {reasoningDisabled ? (
-                      <p className="px-2.5 pb-1 text-oa-micro text-[var(--oa-ink-4)]">
+                      <p className="px-2.5 pb-1 text-oa-micro text-[var(--oa-ink-3)]">
                         {isStreaming
                           ? "生成中暂不可调整"
                           : isUpdatingReasoningEffort
@@ -1404,15 +1412,15 @@ export function ChatStage({
       </div>
       </div>
 
-      {/* Floating scroll-to-bottom pill (visible whenever auto-follow is paused) */}
+      {/* Floating scroll-to-bottom pill (right-aligned above dock so it never covers left-aligned prose or turn actions) */}
       {showScrollBottom ? (
-        <div className="pointer-events-none relative z-[var(--oa-z-float)] h-0">
-          <div className="oa-optical-col oa-col flex justify-center">
+        <div className="pointer-events-none relative z-[var(--oa-z-float)] h-0 px-4 sm:px-8">
+          <div className="oa-optical-col oa-col flex justify-end">
             <button
               type="button"
               data-testid="scroll-to-bottom-pill"
               onClick={() => scrollToBottom(true)}
-              className="pointer-events-auto -translate-y-11 inline-flex items-center gap-1.5 rounded-full border border-[var(--oa-line)] bg-[var(--oa-lift)] px-4 py-1.5 text-oa-meta text-[var(--oa-ink-1)] shadow-[var(--oa-shadow-float)] transition-[border-color,transform] duration-[140ms] hover:border-[var(--oa-gold-line)] hover:text-[var(--oa-gold)] active:scale-[0.97]"
+              className="pointer-events-auto mr-1 -translate-y-9 inline-flex items-center gap-1.5 rounded-full border border-[var(--oa-line)] bg-[var(--oa-lift)] px-3 py-1 text-oa-meta text-[var(--oa-ink-1)] shadow-[var(--oa-shadow-float)] transition-[border-color,transform] duration-[140ms] hover:border-[var(--oa-gold-line)] hover:text-[var(--oa-gold)] active:scale-[0.97]"
             >
               <ArrowDown className="size-3.5" aria-hidden="true" />
               <span>{isStreaming ? "正在生成 · 回到底部" : "回到底部"}</span>

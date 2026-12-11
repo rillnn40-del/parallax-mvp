@@ -6,7 +6,6 @@ import { ConfirmDialog } from "../shared/ConfirmDialog.tsx";
 import { CassiniArcs } from "../shared/Motifs.tsx";
 import {
   DelayedSkeleton,
-  OaBadge,
   OaButton,
   StageHeader,
 } from "../shared/Primitives.tsx";
@@ -16,6 +15,7 @@ import {
   formatScopedEmptySearchText,
   matchesPresetQuery,
 } from "../shared/ScopedSearchInput.tsx";
+import { formatTokenCount } from "../shared/format.ts";
 import { useImeDebouncedSearch } from "../shared/useImeGuard.ts";
 import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 
@@ -121,7 +121,7 @@ export function PresetListView({
       <StageHeader
         left={
           <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-oa-title leading-[1.3] font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
+            <h1 className="truncate text-oa-title leading-[1.3] font-semibold tracking-[-0.01em] text-[var(--oa-ink-1)]">
               提示词预设
             </h1>
             <span className="oa-tnum shrink-0 font-mono text-oa-ctl text-[var(--oa-ink-3)]">
@@ -254,11 +254,10 @@ export function PresetListView({
                         <span className="truncate text-oa-body font-medium text-[var(--oa-ink-1)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]">
                           {preset.name}
                         </span>
-                        {preset.isDefault ? (
-                          <OaBadge tone="gold">启用中</OaBadge>
-                        ) : null}
-                        {preset.antiGodmoddingDefault ? (
-                          <OaBadge tone="neutral">防抢戏默认</OaBadge>
+                        {!preset.antiGodmoddingDefault ? (
+                          <span className="shrink-0 rounded-[var(--oa-r-in)] bg-[var(--oa-fill-soft)] px-1.5 py-0.5 text-oa-micro text-[var(--oa-ink-3)]">
+                            未启用防抢戏
+                          </span>
                         ) : null}
                       </div>
                       <div className="oa-tnum mt-1 flex flex-wrap items-center gap-x-2 text-oa-meta text-[var(--oa-ink-3)]">
@@ -266,7 +265,7 @@ export function PresetListView({
                           {String(enabledCount)} / {String(preset.blocks.length)}{" "}
                           段启用
                         </span>
-                        <span>· 静态指令约 {String(staticTokens)} Token</span>
+                        <span>· 静态指令约 {formatTokenCount(staticTokens)}</span>
                       </div>
                     </button>
 

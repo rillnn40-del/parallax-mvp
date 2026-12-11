@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react";
-import { OaButton } from "./Primitives.tsx";
+import { OaButton, OaKbd } from "./Primitives.tsx";
 
 export interface DirtySaveBarProps {
   readonly isDirty: boolean;
@@ -102,9 +102,9 @@ export function DirtySaveBar({
               }}
             >
               <span>{isSaving ? "保存中…" : saveLabel}</span>
-              <kbd className="hidden font-mono text-oa-micro opacity-65 sm:inline">
+              <OaKbd tone="inverted" className="hidden sm:inline-flex">
                 Ctrl+S
-              </kbd>
+              </OaKbd>
             </OaButton>
           </div>
         </div>

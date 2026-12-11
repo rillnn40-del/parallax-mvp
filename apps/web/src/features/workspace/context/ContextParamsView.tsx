@@ -23,7 +23,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
-  ArrowLeft,
   BookOpen,
   Check,
   ChevronRight,
@@ -76,6 +75,7 @@ import {
   TOOL_RETRIEVAL_ARM_OPTIONS,
   TOOL_RETRIEVAL_ARM_TITLE,
 } from "../shared/copy.ts";
+import { formatInteger } from "../shared/format.ts";
 import { parseNullableNumberPatch } from "../shared/numberDraft.ts";
 import { useHasTabSwitched } from "../shared/useTabReveal.ts";
 import {
@@ -204,8 +204,8 @@ const NUMERIC_FIELD_SPECS: readonly NumericFieldSpec[] = [
   {
     key: "maxTokens",
     label: "最大回复 Token",
-    hint: `64 – 32,768（默认 ${DEFAULT_MAX_TOKENS.toLocaleString("en-US")}，部分内置模型按自身上限；长篇或带思考模型建议 8,192 – 16,384）`,
-    placeholder: `默认 ${String(DEFAULT_MAX_TOKENS)}`,
+    hint: `64 – 32,768（默认 ${formatInteger(DEFAULT_MAX_TOKENS)}，部分内置模型按自身上限；长篇或带思考模型建议 8,192 – 16,384）`,
+    placeholder: `默认 ${formatInteger(DEFAULT_MAX_TOKENS)}`,
     min: 64,
     max: 32_768,
     integer: true,
@@ -213,8 +213,8 @@ const NUMERIC_FIELD_SPECS: readonly NumericFieldSpec[] = [
   {
     key: "contextBudgetTokens",
     label: "上下文预算 Token",
-    hint: `1,024 – 131,072（默认 ${DEFAULT_CONTEXT_BUDGET_TOKENS.toLocaleString("en-US")}）`,
-    placeholder: `默认 ${String(DEFAULT_CONTEXT_BUDGET_TOKENS)}`,
+    hint: `1,024 – 131,072（默认 ${formatInteger(DEFAULT_CONTEXT_BUDGET_TOKENS)}）`,
+    placeholder: `默认 ${formatInteger(DEFAULT_CONTEXT_BUDGET_TOKENS)}`,
     min: 1_024,
     max: 131_072,
     integer: true,
@@ -819,7 +819,7 @@ function ContextParamsFormBody({
               恢复默认
             </button>
           ) : (
-            <span className="text-oa-micro text-[var(--oa-ink-4)]">默认</span>
+            <span className="text-oa-micro text-[var(--oa-ink-3)]">默认</span>
           )}
         </div>
         <OaInput
@@ -1078,7 +1078,7 @@ function ContextParamsFormBody({
                 : "text-[var(--oa-ink-3)]"
             }`}
           >
-            {String(directorsNote.length)} / 2000
+            {formatInteger(directorsNote.length)} / 2,000
           </span>
         </div>
         <OaTextarea
@@ -1464,27 +1464,16 @@ export function ContextParamsView({
     >
       <StageHeader
         left={
-          <>
-            <OaButton
-              variant="ghost"
-              size="sm"
-              onClick={onBackToChat}
-              className="px-2"
-            >
-              <ArrowLeft className="size-4" aria-hidden="true" />
-              <span className="hidden sm:inline">返回对话</span>
-            </OaButton>
-            <div className="min-w-0">
-              <h1 className="truncate font-medium text-oa-title tracking-[-0.015em] text-[var(--oa-ink-1)]">
-                上下文与参数
-              </h1>
-              {session ? (
-                <p className="truncate text-oa-meta text-[var(--oa-ink-3)]">
-                  {session.title}
-                </p>
-              ) : null}
-            </div>
-          </>
+          <div className="min-w-0">
+            <h1 className="truncate font-semibold text-oa-title tracking-[-0.015em] text-[var(--oa-ink-1)]">
+              上下文与参数
+            </h1>
+            {session ? (
+              <p className="truncate text-oa-meta text-[var(--oa-ink-3)]">
+                {session.title}
+              </p>
+            ) : null}
+          </div>
         }
         center={
           sessionId ? (
@@ -1814,7 +1803,7 @@ export function ContextParamsView({
                     {/* On-demand Lookup Token Breakdown (separate from passive 35% dual-pool) */}
                     <div
                       data-testid="context-dossier-breakdown"
-                      className="space-y-3 rounded-[var(--oa-r-panel)] border border-[var(--oa-line-soft)] bg-[var(--oa-fill-soft)] p-4"
+                      className="space-y-3 rounded-[var(--oa-r-panel)] bg-[var(--oa-fill-soft)] p-4"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="space-y-0.5">
@@ -1826,7 +1815,7 @@ export function ContextParamsView({
                             <span>按需查阅资料配额</span>
                           </h3>
                           <p className="text-oa-meta text-[var(--oa-ink-3)]">
-                            「深查」模式按需翻阅的资料独立计费，单轮上限{" "}
+                            按需检索翻阅的资料独立计费，单轮上限{" "}
                             {formatNumber(ON_DEMAND_LOOKUP_CAP_TOKENS)}{" "}
                             Token，不占用被动知识双池配额。
                           </p>
@@ -1889,7 +1878,7 @@ export function ContextParamsView({
                         <p className="text-oa-meta text-[var(--oa-ink-3)]">
                           {lastTurnLookupRefCount > 0
                             ? `当前静态预览未附带按需查阅片段；最近一次查阅实际引用了 ${String(lastTurnLookupRefCount)} 项查阅资料，可在对话气泡的「查阅记录」中查看。`
-                            : "当前静态预览未注入按需查阅资料；发送新消息并在「自动」联想命中或「深查」模式下检索时会自动生成。"}
+                            : "当前静态预览未注入按需查阅资料；启用按需检索并发送新消息后，翻阅到的设定与记忆将显示在此。"}
                         </p>
                       )}
                     </div>
@@ -1907,12 +1896,12 @@ export function ContextParamsView({
                   <div className="space-y-1">
                     <h2
                       id="context-lore-prefs-heading"
-                      className="text-oa-lead font-medium text-[var(--oa-ink-1)]"
+                      className="text-oa-lead font-semibold text-[var(--oa-ink-1)]"
                     >
                       本会话常驻与静音词条
                     </h2>
                     <p className="text-oa-meta text-[var(--oa-ink-3)]">
-                      仅作用于当前对话，不改动世界书原库；可在任意回复气泡的「查阅记录」中快速切换。移除操作即时生效，不影响下方未保存的参数草稿。
+                      仅作用于当前对话，不改动世界书原库；可在任意回复气泡的「查阅记录」中快速切换。移除操作即时生效，不影响「采样与检索」中未保存的参数草稿。
                     </p>
                   </div>
 
@@ -2439,7 +2428,7 @@ export function ContextParamsView({
                           </div>
                           <Collapsible.Panel className="pb-3.5 pl-6">
                             {isEmpty ? (
-                              <p className="text-oa-meta text-[var(--oa-ink-4)]">
+                              <p className="text-oa-meta text-[var(--oa-ink-3)]">
                                 该分段当前无内容注入。
                               </p>
                             ) : (

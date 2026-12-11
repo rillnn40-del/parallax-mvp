@@ -9,17 +9,19 @@ import type {
 import {
   BookOpen,
   Cpu,
+  Layers,
   MessageSquare,
   Orbit,
   Plus,
   Search,
   SlidersHorizontal,
-  Sparkles,
   UserRound,
   Users,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type WorkspaceSearch, buildWorkspaceSearch } from "../navigation.ts";
+import { OaKbd } from "../shared/Primitives.tsx";
+import { buildSessionDisplayMetaMap } from "../shared/sessionLabel.ts";
 import { useImeGuard } from "../shared/useImeGuard.ts";
 
 export interface CommandPaletteProps {
@@ -62,6 +64,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const ime = useImeGuard();
 
   useEffect(() => {
@@ -78,6 +81,11 @@ export function CommandPalette({
     }
     return m;
   }, [characters]);
+
+  const sessionMetaMap = useMemo(
+    () => buildSessionDisplayMetaMap(sessions, charNameMap),
+    [charNameMap, sessions],
+  );
 
   const allItems = useMemo<readonly CommandItem[]>(() => {
     const items: CommandItem[] = [
@@ -169,7 +177,7 @@ export function CommandPalette({
         subtitle:
           presets !== undefined ? `${String(presets.length)} 套` : undefined,
         searchText: "提示词 预设 编排 preset",
-        icon: Sparkles,
+        icon: Layers,
         target: buildWorkspaceSearch({ view: "presets" }, activeSessionId),
       },
       {
@@ -183,14 +191,31 @@ export function CommandPalette({
       },
     );
 
-    for (const s of sessions) {
+    const sortedSessions = [...sessions].sort(
+      (a, b) => b.updatedAtMs - a.updatedAtMs,
+    );
+    for (const s of sortedSessions) {
       const charName = charNameMap.get(s.characterId) ?? "";
+      const meta = sessionMetaMap.get(s.id);
+      const displayTitle = meta?.archiveLabel
+        ? `${charName || meta.cleanTitle} · ${meta.archiveLabel}`
+        : (meta?.cleanTitle ?? s.title);
+      const msgLabel =
+        s.messageCount > 0 ? `${String(s.messageCount)} 条消息` : undefined;
+      const subtitle = meta?.archiveLabel
+        ? msgLabel
+        : charName && charName !== displayTitle
+          ? msgLabel
+            ? `${charName} · ${msgLabel}`
+            : charName
+          : msgLabel;
       items.push({
         id: `session-${s.id}`,
         group: "对话",
-        title: s.title,
-        subtitle: charName || undefined,
-        searchText: `${s.title} ${charName}`.toLowerCase(),
+        title: displayTitle,
+        subtitle,
+        searchText:
+          `${s.title} ${meta?.cleanTitle ?? ""} ${meta?.archiveLabel ?? ""} ${charName}`.toLowerCase(),
         icon: MessageSquare,
         target: buildWorkspaceSearch({ view: "chat", session: s.id }),
       });
@@ -251,7 +276,7 @@ export function CommandPalette({
           title: preset.name,
           subtitle: preset.isDefault ? "当前启用" : undefined,
           searchText: preset.name.toLowerCase(),
-          icon: Sparkles,
+          icon: Layers,
           target: buildWorkspaceSearch(
             { view: "preset-edit", id: preset.id },
             activeSessionId,
@@ -268,6 +293,7 @@ export function CommandPalette({
     lorebooks,
     personas,
     presets,
+    sessionMetaMap,
     sessions,
   ]);
 
@@ -287,6 +313,17 @@ export function CommandPalette({
 
   const safeActiveIndex =
     filtered.length === 0 ? 0 : Math.min(activeIndex, filtered.length - 1);
+
+  const activeItemId = filtered[safeActiveIndex]?.id ?? null;
+  useEffect(() => {
+    if (!open || !activeItemId) {
+      return;
+    }
+    const el = itemRefs.current.get(activeItemId);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeItemId, open]);
 
   const chooseItem = (item: CommandItem) => {
     onOpenChange(false);
@@ -361,15 +398,13 @@ export function CommandPalette({
               }}
               className="min-w-0 flex-1 bg-transparent text-oa-body text-[var(--oa-ink-1)] placeholder:text-[var(--oa-ink-3)] focus:outline-none focus-visible:outline-none"
             />
-            <kbd className="shrink-0 rounded-[var(--oa-r-in)] border border-[var(--oa-line-soft)] px-1.5 py-0.5 font-mono text-oa-micro text-[var(--oa-ink-3)]">
-              Esc
-            </kbd>
+            <OaKbd>Esc</OaKbd>
           </div>
 
           <div
             role="listbox"
             aria-label="检索结果"
-            className="min-h-0 flex-1 overflow-y-auto p-1.5"
+            className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-1.5 pb-2.5"
           >
             {filtered.length === 0 ? (
               <div className="px-4 py-8 text-center text-oa-ctl text-[var(--oa-ink-3)]">
@@ -389,6 +424,13 @@ export function CommandPalette({
                       </div>
                     ) : null}
                     <button
+                      ref={(el) => {
+                        if (el) {
+                          itemRefs.current.set(item.id, el);
+                        } else {
+                          itemRefs.current.delete(item.id);
+                        }
+                      }}
                       type="button"
                       role="option"
                       aria-selected={isSelected}

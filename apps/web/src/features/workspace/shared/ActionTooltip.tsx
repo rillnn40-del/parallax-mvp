@@ -54,6 +54,7 @@ export function ActionTooltip({
       <Button
         type={type}
         disabled={disabled}
+        data-oa-action-tooltip=""
         onClick={onClick}
         className={className}
         {...rest}
@@ -72,6 +73,7 @@ export function ActionTooltip({
             disabled={disabled}
             focusableWhenDisabled={Boolean(effectiveReason)}
             aria-description={effectiveReason}
+            data-oa-action-tooltip=""
             onClick={onClick}
             className={className}
             {...rest}

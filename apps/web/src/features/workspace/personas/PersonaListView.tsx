@@ -1,5 +1,5 @@
 import type { UserPersonaDto } from "@parallax/shared";
-import { ArrowLeft, Check, Pencil, Plus } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Pencil, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
 import { CassiniArcs } from "../shared/Motifs.tsx";
@@ -158,13 +158,13 @@ export function PersonaListView({
               <span className="text-[var(--oa-ink-4)]" aria-hidden="true">
                 /
               </span>
-              <h1 className="truncate font-medium text-[var(--oa-ink-1)]">
+              <h1 className="truncate font-semibold text-[var(--oa-ink-1)]">
                 选择扮演人设
               </h1>
             </div>
           ) : (
             <div className="flex min-w-0 items-center gap-2">
-              <h1 className="truncate text-oa-title leading-[1.3] font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
+              <h1 className="truncate text-oa-title leading-[1.3] font-semibold tracking-[-0.01em] text-[var(--oa-ink-1)]">
                 扮演人设
               </h1>
               <span className="oa-tnum shrink-0 font-mono text-oa-ctl text-[var(--oa-ink-3)]">
@@ -382,6 +382,11 @@ export function PersonaListView({
                         <Check
                           aria-label="当前已选用"
                           className="size-4 shrink-0 text-[var(--oa-gold)]"
+                        />
+                      ) : !canPick ? (
+                        <ChevronRight
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-[var(--oa-ink-4)] transition-colors duration-[140ms] group-hover:text-[var(--oa-ink-2)]"
                         />
                       ) : null}
                     </button>

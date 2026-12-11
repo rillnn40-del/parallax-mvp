@@ -7,10 +7,12 @@ import type {
 import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  ArrowUpRight,
   BookOpen,
   ChevronRight,
   Cpu,
   Download,
+  Layers,
   MoreHorizontal,
   Orbit,
   PanelLeftClose,
@@ -20,7 +22,6 @@ import {
   Plus,
   Search,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   UserRound,
   Users,
@@ -212,7 +213,7 @@ function SessionRow({
             </span>
           ) : null}
         </span>
-        <span className="oa-tnum shrink-0 text-oa-micro text-[var(--oa-ink-4)]">
+        <span className="oa-tnum shrink-0 text-oa-micro text-[var(--oa-ink-3)]">
           <RelativeTimestamp
             targetMs={session.updatedAtMs}
             serverOffsetMs={serverOffsetMs}
@@ -438,7 +439,7 @@ export function WorkspaceSidebar({
             onClick={onOpenCommandPalette}
             className="inline-flex size-7 items-center justify-center rounded-[var(--oa-r-ctl)] text-[var(--oa-ink-3)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
           >
-            <Search className="size-3.5" aria-hidden="true" />
+            <Search className="size-4" aria-hidden="true" />
           </ActionTooltip>
           <ActionTooltip
             tooltip="收起侧栏 (Ctrl+B)"
@@ -515,10 +516,11 @@ export function WorkspaceSidebar({
             </ActionTooltip>
           </div>
 
-          <nav
-            aria-label="对话列表"
-            className="min-h-0 flex-1 overflow-y-auto pr-0.5"
-          >
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            <nav
+              aria-label="对话列表"
+              className="min-h-0 flex-1 overflow-y-auto pr-0.5 pb-3"
+            >
             {pinnedSessions.length > 0 ? (
               <div className="mb-5">
                 <div className="px-2 pb-1.5 text-oa-meta text-[var(--oa-ink-3)]">
@@ -680,16 +682,24 @@ export function WorkspaceSidebar({
                   : "尚无对话，点上方 + 开启新世界线"}
               </div>
             ) : null}
-          </nav>
+            </nav>
+            <div
+              aria-hidden="true"
+              className="oa-rail-bottom-fade pointer-events-none absolute inset-x-0 bottom-0 h-4"
+            />
+          </div>
         </div>
       ) : (
         /* Tab B: Studio */
-        <nav
+        <div
           key="rail-pane-studio"
-          aria-label="工坊导航"
           data-testid="rail-pane-studio"
-          className={`${hasRailSwitched ? "oa-stage-enter " : ""}flex min-h-0 flex-1 flex-col overflow-y-auto pr-0.5`}
+          className={`${hasRailSwitched ? "oa-stage-enter " : ""}relative flex min-h-0 flex-1 flex-col overflow-hidden`}
         >
+          <nav
+            aria-label="工坊导航"
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-0.5 pb-3"
+          >
           {activeView !== "chat" && activeSession ? (
             <button
               type="button"
@@ -773,7 +783,7 @@ export function WorkspaceSidebar({
                 onClick={() => onNavigateStudio("personas")}
               />
               <StudioNavButton
-                icon={Sparkles}
+                icon={Layers}
                 label="提示词预设"
                 meta={presetCount !== null ? String(presetCount) : undefined}
                 active={activeStudioKey === "presets"}
@@ -791,20 +801,31 @@ export function WorkspaceSidebar({
               />
             </div>
           </div>
-        </nav>
+          </nav>
+          <div
+            aria-hidden="true"
+            className="oa-rail-bottom-fade pointer-events-none absolute inset-x-0 bottom-0 h-4"
+          />
+        </div>
       )}
 
-      {/* Bottom anchor — quiet landing link */}
-      <div className="mt-3 flex shrink-0 items-center px-1 pt-2">
+      {/* Bottom anchor — full-width quiet landing footer with top hairline */}
+      <div className="mt-1 shrink-0 border-t border-[var(--oa-rule)] px-0.5 pt-2.5">
         <Link
           to="/"
           aria-label="返回星域展示页"
           title="返回展示页"
           data-testid="rail-landing-link"
-          className="inline-flex h-8 items-center gap-2 rounded-[var(--oa-r-ctl)] px-2 text-oa-meta text-[var(--oa-ink-3)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-gold)]"
+          className="group flex h-8 w-full items-center justify-between rounded-[var(--oa-r-ctl)] px-2 text-oa-meta text-[var(--oa-ink-3)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-gold)]"
         >
-          <KeplerMark className="size-4" />
-          <span>星域入口</span>
+          <span className="inline-flex items-center gap-2.5">
+            <KeplerMark className="size-4 shrink-0" />
+            <span>星域入口</span>
+          </span>
+          <ArrowUpRight
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-[var(--oa-ink-4)] transition-colors duration-[140ms] group-hover:text-[var(--oa-gold)]"
+          />
         </Link>
       </div>
     </aside>
@@ -845,7 +866,7 @@ function StudioNavButton({
       data-testid={testId}
       aria-current={active ? "page" : undefined}
       onClick={onClick}
-      className={`group flex w-full items-center gap-2.5 rounded-[var(--oa-r-ctl)] px-2.5 py-2 text-left text-oa-body transition-[background-color,color] duration-[140ms] disabled:cursor-not-allowed disabled:opacity-40 ${
+      className={`group flex w-full items-center gap-2.5 rounded-[var(--oa-r-ctl)] px-2.5 py-2 text-left text-oa-body transition-[background-color,color] duration-[140ms] disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-[var(--oa-ink-2)] ${
         active
           ? "bg-[var(--oa-fill)] font-medium text-[var(--oa-ink-1)]"
           : "text-[var(--oa-ink-2)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"

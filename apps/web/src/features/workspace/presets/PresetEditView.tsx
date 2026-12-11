@@ -38,6 +38,7 @@ import {
   OaTextarea,
   SegmentedControl,
 } from "../shared/Primitives.tsx";
+import { formatInteger, formatTokenCount } from "../shared/format.ts";
 import { useDirtySaveGuard } from "../shared/useDirtySaveGuard.ts";
 import { useHasTabSwitched } from "../shared/useTabReveal.ts";
 import type { DirtyGuardHandler } from "../shell/WorkspaceShell.tsx";
@@ -620,7 +621,7 @@ function PresetEditFormBody({
                   </Collapsible.Trigger>
                   <span className="oa-tnum font-mono text-oa-micro text-[var(--oa-ink-3)]">
                     支持拖拽或 ↑ / ↓ 排序 · 静态指令约{" "}
-                    {String(totalEstimatedTokens)} Token
+                    {formatTokenCount(totalEstimatedTokens)}
                   </span>
                 </div>
                 <Collapsible.Panel className="oa-collapsible-panel mt-3 border-l-2 border-[var(--oa-line)] py-1 pl-4">
@@ -720,9 +721,9 @@ function PresetEditFormBody({
                           <span className="hidden text-oa-micro text-[var(--oa-ink-3)] sm:inline">
                             {ZONE_BADGE_LABELS[zone]}
                           </span>
-                          <span className="oa-tnum ml-auto hidden font-mono text-oa-micro text-[var(--oa-ink-4)] md:inline">
+                          <span className="oa-tnum ml-auto hidden font-mono text-oa-micro text-[var(--oa-ink-3)] md:inline">
                             {block.content.trim().length > 0
-                              ? `~${String(tokens)} tok`
+                              ? `~${formatTokenCount(tokens)}`
                               : isAnchor
                                 ? "自动注入"
                                 : "空段落"}
@@ -843,8 +844,8 @@ function PresetEditFormBody({
                                   : "指令正文"}
                               </label>
                               <span className="oa-tnum font-mono text-oa-micro">
-                                {String(block.content.length)} 字 · 约{" "}
-                                {String(tokens)} Token
+                                {formatInteger(block.content.length)} 字 · 约{" "}
+                                {formatTokenCount(tokens)}
                               </span>
                             </div>
                             <OaTextarea
@@ -893,7 +894,7 @@ function PresetEditFormBody({
                           </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                            <span className="font-mono text-oa-micro text-[var(--oa-ink-4)]">
+                            <span className="font-mono text-oa-micro text-[var(--oa-ink-3)]">
                               区段：{ZONE_BADGE_LABELS[zone]}
                             </span>
                             <div className="flex items-center gap-2">
@@ -958,7 +959,7 @@ function PresetEditFormBody({
                 <span>
                   静态指令估算：
                   <span className="font-mono text-[var(--oa-ink-1)]">
-                    ~{String(totalEstimatedTokens)} Token
+                    ~{formatTokenCount(totalEstimatedTokens)}
                   </span>
                 </span>
                 {disabledBlockCount > 0 ? (
@@ -984,12 +985,12 @@ function PresetEditFormBody({
                     </div>
                     <span className="oa-tnum font-mono text-oa-micro text-[var(--oa-ink-3)]">
                       {String(group.blocks.length)} 段 · ~
-                      {String(group.estimatedTokens)} tok
+                      {formatTokenCount(group.estimatedTokens)}
                     </span>
                   </div>
 
                   {group.blocks.length === 0 ? (
-                    <p className="py-2 text-oa-meta text-[var(--oa-ink-4)]">
+                    <p className="py-2 text-oa-meta text-[var(--oa-ink-3)]">
                       此区段当前无启用段落。
                     </p>
                   ) : (
@@ -1012,7 +1013,7 @@ function PresetEditFormBody({
                               </OaBadge>
                               <span className="oa-tnum ml-auto font-mono text-oa-micro text-[var(--oa-ink-3)]">
                                 {block.content.trim().length > 0
-                                  ? `~${String(estimatePromptTokens(block.content))} tok`
+                                  ? `~${formatTokenCount(estimatePromptTokens(block.content))}`
                                   : "运行时动态填充"}
                               </span>
                             </div>
