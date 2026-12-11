@@ -9,33 +9,33 @@ Current implemented architecture on `main`.
 │   ├── server/                 # @parallax/server — Hono + Node 22 + SQLite WAL + pi-agent-core/pi-ai 1.8.0
 │   │   └── src/
 │   │       ├── app.ts          # Hono RPC root (AppType), security middleware, async memory queue
-│   │       ├── db/             # WAL connection, 4 PRAGMAs, migrations 0001–0011 (immutable)
+│   │       ├── db/             # WAL connection, 4 PRAGMAs, migrations 0001–0012 (immutable)
 │   │       ├── lib/            # Errors, Valibot validator, SSRF/proxy outbound helper, ST book codec, TaskTracker
 │   │       └── features/
-│   │           ├── providers/  # Provider profiles, two-stage /probe, slot bindings, faux dev provider
+│   │           ├── providers/  # Provider profiles, two-stage /probe, 6 slot bindings (incl. rerank), faux dev provider
 │   │           ├── characters/ # SillyTavern V1/V2/V3 PNG & JSON import/export, user personas
 │   │           ├── sessions/   # Message tree (parent_id / active_leaf_id), Swipe/Fork/Loop-Fork/Edit
 │   │           ├── prompts/    # 3-tier PromptCompiler, macros, token budget, prefix hash ring buffer, static-lore lock, golden-prompt
-│   │           ├── lorebooks/  # ST keyword/regex (re2js) evaluator, relational + enriched SQLite embeddings, FTS5 trigram index, hybrid-search
+│   │           ├── lorebooks/  # ST keyword/regex (re2js) evaluator, unified BM25F+RSF retriever, optional /v1/rerank client, unified SQLite enriched index & embeddings, hybrid-search wrapper
 │   │           ├── memory/     # Tree-temporal memories, holders firewall & supersedes helpers, RRF retrieval, consolidation/extraction, 3D PCA projection
 │   │           └── runtime/    # pi-client, json-guard, think-splitter, turn-runner, read-only archivist-tools, Pi-native tool-retrieval wrapper & replay hooks
 │   └── web/                    # @parallax/web — Vite 8 + React 19 + TanStack Router + Tailwind v4
 │       └── src/features/
 │           ├── workspace/      # Statically imported /app 2D workspace (Observatory Almanac dark UI)
-│           ├── landing-3d/     # Lazy-only (/) 3D showcase (read-only)
+│           ├── landing-3d/     # Lazy-only (/) 3D showcase with keep-alive route switching (read-only)
 │           └── memory-3d/      # Lazy-only (/app Memory cosmos tab) 3D star map (read-only)
 ├── packages/
 │   └── shared/                 # @parallax/shared — Valibot schemas, SSE frames, shared DTOs
 └── scripts/verify.ps1          # Node 22, typecheck, oxlint (--deny-warnings), vitest, build, 3D isolation
 ```
 
-## 2. Single-Writer SQLite Table Ownership (`0001–0011`)
+## 2. Single-Writer SQLite Table Ownership (`0001–0012`)
 
 Connections set `journal_mode = WAL`, `busy_timeout = 5000`, `synchronous = NORMAL`, and `foreign_keys = ON` outside transactions. Writes run in `< 5ms` `BEGIN IMMEDIATE` blocks without network/LLM/embedding I/O. Only the owning slice writes its tables:
 
 | Feature | Owned Tables / Virtual Indexes | Notes |
 |---|---|---|
-| `providers` | `provider_profiles`, `model_slot_bindings` | Slots: `chat \| director \| memory \| embedding \| image`. `director` column is retained from `0009` and can back offline index tasks with `director -> memory -> chat` fallback. |
+| `providers` | `provider_profiles`, `model_slot_bindings` | Slots (`0012`): `chat \| director \| memory \| embedding \| rerank \| image`. `director` backs offline index enrichment with `director -> memory -> chat` fallback; `rerank` is optional and supported on `openai-compatible` / `faux`. |
 | `characters` | `characters`, `user_personas` | Lossless V1/V2/V3 JSON/PNG payload round-trip via `raw_card_json`. |
 | `sessions` | `sessions`, `message_nodes` | Tree (`parent_id`), `active_leaf_id`, `loop_count`, `metadata_json` (includes `toolExchanges` up to 4 native exchanges & `retrievedTrace`), `sampling_params_json` (includes `toolRetrievalArm`, `toolIncludeStKeywords`, `memoryExtractionEnabled`, `staticLoreLock`; legacy read-only `semanticLoreEnabled`/`disableSemanticLore`), `state_snapshot_json` (legacy read-only), `episode_summary`, `memory_extracted_at`. |
 | `prompts` | `prompt_presets`, `prompt_blocks` | Ordered blocks with `expectedVersion` (`412`) optimistic locking. Redacted wire-prefix SHA-256 ring buffer lives in memory only (`64` sessions × `2` turns). |
@@ -59,7 +59,9 @@ Connections set `journal_mode = WAL`, `busy_timeout = 5000`, `synchronous = NORM
 5. **Pi-Native Tool Retrieval (`runtime/archivist-tools.ts` + `runtime/tool-retrieval.ts`)**:
    - Opt-in per session via `samplingParams.toolRetrievalArm` (`st_keyword` default | `catalog_read` | `rewritten_hybrid` | `catalog_plus_search`) with complementary `samplingParams.toolIncludeStKeywords` defaulting to `true` on tool arms (`false` disables ST keyword injection for ablation).
    - For catalog arms, `findLowCompressionAutoBookIds` also promotes enabled `staticPrefixMode = "auto"` books (`<= 12,000` raw tokens with full-to-catalog ratio `< 2.5×`, still bounded by the `35%` safety cap).
-   - Wraps `read_entry(kind, id, windowRadius?)` (returning full macro-expanded entry body / turn excerpt directly in `toolResult.content`) and `search_archive(query, scope?, limit?)` (`forActorFirewall: true` hardcoded, `4_000ms` active embedding timeout, SQLite enriched lorebook index search with `hybridSearchLorebooks` fallback, memory oversampling up to 24).
+   - Wraps `read_entry(kind, id, windowRadius?, charOffset?)` (returning macro-expanded entry body / turn excerpt directly in `toolResult.content` with explicit Unicode code-point slice and `charOffset` continuation notice when truncated) and `search_archive(query, scope?, limit?, mustInclude?)` (`forActorFirewall: true` hardcoded, lorebook default `limit = 10` up to `15`, `memory`/`past_turns` capped at `6` under `scope = "all"`, `4_000ms` active embedding timeout, OpenAI-compatible `RETRIEVAL_QUERY` instruction formatting for `qwen3-(?:vl-)?embedding-*`).
+   - Both enriched search and `hybridSearchLorebooks` share the single-core `lorebooks/bm25f-retriever.ts` engine: multi-field Okapi BM25F (`title / aliases / summary / content`, ICU `Intl.Segmenter("zh-CN")`, weight-balanced CJK 2-grams with per-clause strong-token fallback, non-CJK adjacent phrase pairs), full-body SHA-256 snapshot caching (`WeakMap` content-pointer guard), zero-copy `Float32Array` exact cosine with Welford online z-score tail gating (`max(floor, mu + 1.5*sigma)` for `N >= 15`), lower-bound anchored continuous RSF fusion (`alpha = 0.20`; `rrf` / `dbsf` selectable), relevance-intersected `mustInclude` with soft fallback, and IDF-weighted KWIC snippets. Active `hybridSearchLorebooks` aligns `DEFAULT_LORE_MIN_COSINE` (`0.38`) and runs short queries (`<= 4` chars) lexically first, falling back to remote embeddings on zero lexical hits.
+   - When the optional `rerank` slot is bound and `>= 2` candidates exist, `lorebooks/reranker.ts` sends up to `25` contextual documents (`title + aliases + summary + KWIC` or leading-body fallback, `<= 500` chars) to `POST /rerank` (`3_500ms` timeout, `0` retries, SSRF/proxy-checked, fail-open to Stage-1 ordering on any error or invalid index).
    - Appends the byte-stable retrieval policy (and up to `150` 1-line `<lorebook_catalog>` entries using mute-stable short codes `L01..L##`, sorting character-bound books ahead of global books and excluding constant/promoted/muted entries) into `staticSystemPrefix`; `read_entry` resolves short codes, unique exact titles, or canonical entry IDs back to canonical `entry.id`.
    - Enforces `maxRounds = 2` with split caps (`maxSearchCalls = 4`, `maxReadCalls = 6`), forces `toolChoice: "none"` via `wrapStreamFnForToolBudget` once exhausted (preserving wire tool declarations for KV caching, with `prepareNextTurn` `tools: []` fallback), persists `assistant(toolCall)` (keeping same-model `thoughtSignature`) + `toolResult` slices in `metadata_json.toolExchanges` (plus `retrievedTrace`), folds muted or stale (`> 12` turns) results via `transformContext`, flattens history via `convertToLlm` when tools are inactive/downgraded, and retries once without tools (restoring ST keyword triggers) on `400/422/404` `tools_unsupported` rejections before emitting text.
 
