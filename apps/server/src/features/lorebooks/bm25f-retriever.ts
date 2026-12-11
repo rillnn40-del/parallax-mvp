@@ -28,7 +28,12 @@ const FIELD_WEIGHT_CONTENT = 1.0;
 const FIELD_B_TITLE = 0.45;
 const FIELD_B_ALIASES = 0.65;
 const FIELD_B_SUMMARY = 0.55;
-const FIELD_B_CONTENT = 0.75;
+/**
+ * Moderate body length normalization (`0.50`, below classic web-page `0.75`) so rich
+ * multi-section character sheets (5k-12k chars of biography) are not pushed out of the
+ * Top-40 rerank pool by 500-char minor NPC stubs when matching opening appearance traits.
+ */
+const FIELD_B_CONTENT = 0.5;
 
 const MULTI_CHAR_WORD_WEIGHT = 1.0;
 const COVERED_CJK_WORD_WEIGHT = 0.6;
