@@ -332,7 +332,7 @@ describe("reranker client contract & fail-open behavior", () => {
     });
     expect(fallbackDoc).toContain("北方旧帝国首都。");
     expect(fallbackDoc).toContain("坐落于群山之间的古老城邦。");
-    expect(Array.from(fallbackDoc).length).toBeLessThanOrEqual(500);
+    expect(Array.from(fallbackDoc).length).toBeLessThanOrEqual(RERANK_DOC_MAX_CHARS);
 
     const noDupFallback = formatLorebookRerankDocument({
       title: "王都",
@@ -341,6 +341,45 @@ describe("reranker client contract & fail-open behavior", () => {
       fallbackContent: "  同一段短摘要。 ",
     });
     expect(noDupFallback).toBe("王都 — 同一段短摘要。");
+
+    const dualSegmentDoc = formatLorebookRerankDocument({
+      title: "白曜",
+      aliases: ["星港执政"],
+      summary: "星港议会次席，擅星图推演。",
+      kwicSnippet: "…百年之前他曾在旧港与赤霄对弈并藏起密匙…",
+      fallbackContent:
+        "基本信息：性别男，身高188cm。\n" +
+        `外貌特征：${"冷峻眉目与灰银礼服，".repeat(18)}生有黑白相间长发与修长白尾。\n` +
+        `${"历年议会会议纪要与条约细则。".repeat(40)}` +
+        "百年之前他曾在旧港与赤霄对弈并藏起密匙。",
+    });
+    expect(dualSegmentDoc).toContain("星港议会次席，擅星图推演。");
+    expect(dualSegmentDoc).toContain("生有黑白相间长发与修长白尾。");
+    expect(dualSegmentDoc).toContain("百年之前他曾在旧港与赤霄对弈并藏起密匙");
+    expect(Array.from(dualSegmentDoc).length).toBeLessThanOrEqual(RERANK_DOC_MAX_CHARS);
+
+    const overlappedKwicDoc = formatLorebookRerankDocument({
+      title: "短档案",
+      summary: "简短概述。",
+      kwicSnippet: "…佩戴青铜罗盘并记录潮汐…",
+      fallbackContent: "港务书吏，常年佩戴青铜罗盘并记录潮汐变化。",
+    });
+    expect(overlappedKwicDoc.split("佩戴青铜罗盘并记录潮汐").length - 1).toBe(1);
+
+    const prefixSummaryText =
+      "第一回 甄士隐梦幻识通灵 贾雨村风尘怀闺秀 此开卷第一回也，作者自云因曾历过一番梦幻之后，故将真事隐去。";
+    const prefixSummaryDoc = formatLorebookRerankDocument({
+      title: "第一回",
+      summary: `${prefixSummaryText.slice(0, 32)}…`,
+      kwicSnippet: "…空空道人访道求仙忽从大荒山无稽崖青埂峰下经过…",
+      fallbackContent:
+        `${prefixSummaryText}${"中间叙事若干。".repeat(80)}` +
+        "空空道人访道求仙忽从大荒山无稽崖青埂峰下经过。",
+    });
+    expect(prefixSummaryDoc.split("甄士隐梦幻识通灵").length - 1).toBe(1);
+    expect(prefixSummaryDoc).toContain("作者自云因曾历过一番梦幻之后");
+    expect(prefixSummaryDoc).toContain("空空道人访道求仙");
+    expect(Array.from(prefixSummaryDoc).length).toBeLessThanOrEqual(RERANK_DOC_MAX_CHARS);
 
     const fauxRes = await rerankCandidates({
       query: "淡紫蓝大剑",

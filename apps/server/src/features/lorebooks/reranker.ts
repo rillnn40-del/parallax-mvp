@@ -9,7 +9,10 @@ import { truncateCodePoints } from "./search.ts";
 
 export const DEFAULT_RERANK_TIMEOUT_MS = 3_500;
 export const RERANK_MAX_DOCUMENTS = 40;
-export const RERANK_DOC_MAX_CHARS = 500;
+export const RERANK_DOC_MAX_CHARS = 650;
+const RERANK_KWIC_MAX_CHARS = 180;
+const MIN_DUAL_SEGMENT_LEAD_CHARS = 24;
+const MIN_PREFIX_SUMMARY_DEDUP_CHARS = 16;
 /**
  * Conservative absolute floor on `[0, 1]` probability rerankers (e.g. Qwen3-Reranker,
  * BGE-Reranker) to abstain cleanly on out-of-domain negative queries without rejecting
@@ -115,9 +118,14 @@ function rerankWithFauxOverlap(
   };
 }
 
+function codePointLength(text: string): number {
+  return Array.from(text).length;
+}
+
 /**
- * Builds a bounded contextual reranker input combining entity header fields and KWIC excerpt,
- * falling back to collapsed leading body content when a vector-only hit has no lexical KWIC snippet.
+ * Builds a bounded contextual reranker input combining entity header fields,
+ * the entry's leading profile/opening text, and a deduplicated deep-body KWIC excerpt
+ * so cross-encoders see both opening traits/definitions and mid/late-body lexical matches.
  */
 export function formatLorebookRerankDocument(args: {
   readonly title: string;
@@ -126,32 +134,74 @@ export function formatLorebookRerankDocument(args: {
   readonly kwicSnippet?: string;
   readonly fallbackContent?: string;
 }): string {
-  const headerParts: string[] = [args.title.trim()];
+  const title = args.title.trim();
   const aliases = (args.aliases ?? [])
     .map((a) => a.trim())
     .filter((a) => a.length > 0)
     .slice(0, 6);
+  const summary = (args.summary ?? "").replace(/\s+/gu, " ").trim();
+  const kwic = (args.kwicSnippet ?? "").replace(/\s+/gu, " ").trim();
+  const collapsedFallback = (args.fallbackContent ?? "")
+    .replace(/\s+/gu, " ")
+    .trim();
+
+  const fallbackMatchesSummary =
+    collapsedFallback.length > 0 && collapsedFallback === summary;
+  const summaryPrefixCore = summary.endsWith("…")
+    ? summary.slice(0, -1).trim()
+    : summary;
+  const fallbackExtendsSummary =
+    collapsedFallback.length > summaryPrefixCore.length &&
+    codePointLength(summaryPrefixCore) >= MIN_PREFIX_SUMMARY_DEDUP_CHARS &&
+    collapsedFallback.startsWith(summaryPrefixCore);
+
+  const headerParts: string[] = [title];
   if (aliases.length > 0) {
     headerParts.push(`（${aliases.join(" / ")}）`);
   }
-  const summary = args.summary?.trim() ?? "";
-  if (summary.length > 0) {
+  if (summary.length > 0 && !fallbackExtendsSummary) {
     headerParts.push(` — ${summary}`);
   }
   const header = headerParts.join("");
-  const kwic = args.kwicSnippet?.trim() ?? "";
-  const collapsedFallback =
-    kwic.length === 0
-      ? (args.fallbackContent ?? "").replace(/\s+/gu, " ").trim()
-      : "";
-  const excerpt =
+  const effectiveLead = fallbackMatchesSummary ? "" : collapsedFallback;
+
+  const headerLen = codePointLength(header);
+  const remaining = RERANK_DOC_MAX_CHARS - headerLen;
+  if (remaining <= 1) {
+    return truncateCodePoints(header, RERANK_DOC_MAX_CHARS);
+  }
+
+  const boundedKwic =
     kwic.length > 0
-      ? kwic
-      : collapsedFallback.length > 0 && collapsedFallback !== summary
-        ? collapsedFallback
-        : "";
-  const combined = excerpt.length > 0 ? `${header}\n${excerpt}` : header;
-  return truncateCodePoints(combined, RERANK_DOC_MAX_CHARS);
+      ? truncateCodePoints(kwic, Math.min(RERANK_KWIC_MAX_CHARS, remaining - 1))
+      : "";
+
+  if (effectiveLead.length === 0) {
+    return boundedKwic.length > 0
+      ? truncateCodePoints(`${header}\n${boundedKwic}`, RERANK_DOC_MAX_CHARS)
+      : header;
+  }
+
+  const fullLead = truncateCodePoints(effectiveLead, remaining - 1);
+  if (boundedKwic.length === 0) {
+    return `${header}\n${fullLead}`;
+  }
+
+  const kwicCore = boundedKwic
+    .replace(/^(?:…|\.\.\.)+/u, "")
+    .replace(/(?:…|\.\.\.)+$/u, "")
+    .trim();
+  if (kwicCore.length > 0 && fullLead.includes(kwicCore)) {
+    return `${header}\n${fullLead}`;
+  }
+
+  const leadBudget = remaining - 2 - codePointLength(boundedKwic);
+  if (leadBudget >= MIN_DUAL_SEGMENT_LEAD_CHARS) {
+    const leadSlice = truncateCodePoints(effectiveLead, leadBudget);
+    return `${header}\n${leadSlice}\n${boundedKwic}`;
+  }
+
+  return truncateCodePoints(`${header}\n${boundedKwic}`, RERANK_DOC_MAX_CHARS);
 }
 
 /**
