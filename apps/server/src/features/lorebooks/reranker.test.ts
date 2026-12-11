@@ -448,4 +448,139 @@ describe("reranker client contract & fail-open behavior", () => {
       closeDatabase(db);
     }
   });
+
+  it("widens candidate cap to 40, abstains on all-low hard negatives, prunes weak tail noise on strong matches, and handles low-confidence hints", async () => {
+    expect(RERANK_MAX_DOCUMENTS).toBe(40);
+
+    // 1. Hard-negative abstention: all unit-interval scores below conservative floor (0.15) return empty.
+    const negRes = await rerankCandidates({
+      query: "地铁早高峰延误通知",
+      candidates: [
+        { id: "c1", text: "港口巡逻日志" },
+        { id: "c2", text: "齿轮渡轮" },
+        { id: "c3", text: "船员宿舍杂记" },
+      ],
+      topN: 5,
+      slot: makeSlot(),
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              { index: 0, relevance_score: 0.08 },
+              { index: 1, relevance_score: 0.13 },
+              { index: 2, relevance_score: 0.05 },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    expect(negRes.applied).toBe(true);
+    expect(negRes.abstained).toBe(true);
+    expect(negRes.items).toHaveLength(0);
+    expect(negRes.filteredOutCount).toBe(3);
+
+    // 2. Compressed Qwen3-like positive distribution: strong match (0.91) + real secondary (0.52) kept,
+    // while weak tail distractors (0.24, 0.19, 0.11) are pruned by relative margin gate.
+    const qwenPos = await rerankCandidates({
+      query: "艾莉丝之刃 朔月",
+      candidates: [
+        { id: "bg1", text: "杂记1" },
+        { id: "blade", text: "艾莉丝之刃" },
+        { id: "core", text: "以太核心" },
+        { id: "bg2", text: "杂记2" },
+        { id: "bg3", text: "杂记3" },
+      ],
+      topN: 5,
+      slot: makeSlot(),
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              { index: 0, relevance_score: 0.24 },
+              { index: 1, relevance_score: 0.91 },
+              { index: 2, relevance_score: 0.52 },
+              { index: 3, relevance_score: 0.19 },
+              { index: 4, relevance_score: 0.11 },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    expect(qwenPos.applied).toBe(true);
+    expect(qwenPos.abstained).toBe(false);
+    expect(qwenPos.lowConfidence).toBe(false);
+    expect(qwenPos.items.map((i) => i.id)).toEqual(["blade", "core"]);
+    expect(qwenPos.filteredOutCount).toBe(3);
+
+    // 3. Low-confidence band (0.15 <= topScore < 0.35): retained with lowConfidence flag instead of over-dropping.
+    const weakPos = await rerankCandidates({
+      query: "模糊线索",
+      candidates: [
+        { id: "w1", text: "弱相关甲" },
+        { id: "w2", text: "无关乙" },
+      ],
+      topN: 5,
+      slot: makeSlot(),
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              { index: 0, relevance_score: 0.26 },
+              { index: 1, relevance_score: 0.09 },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    expect(weakPos.applied).toBe(true);
+    expect(weakPos.abstained).toBe(false);
+    expect(weakPos.lowConfidence).toBe(true);
+    expect(weakPos.items.map((i) => i.id)).toEqual(["w1"]);
+
+    // 4. Unbounded raw-logit endpoint bypasses [0, 1] probability cutoff safely.
+    const rawLogits = await rerankCandidates({
+      query: "测试",
+      candidates: [
+        { id: "r1", text: "甲" },
+        { id: "r2", text: "乙" },
+      ],
+      topN: 2,
+      slot: makeSlot(),
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              { index: 0, relevance_score: 3.4 },
+              { index: 1, relevance_score: -1.2 },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    expect(rawLogits.applied).toBe(true);
+    expect(rawLogits.abstained).toBe(false);
+    expect(rawLogits.items.map((i) => i.id)).toEqual(["r1", "r2"]);
+
+    // 5. Optional single-candidate verification abstains on lone vector-hubness false positives.
+    const loneNeg = await rerankCandidates({
+      query: "长坂坡 赵云",
+      candidates: [{ id: "hub_doc", text: "不相关的枢纽章节" }],
+      topN: 5,
+      slot: makeSlot(),
+      verifySingleCandidate: true,
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ results: [{ index: 0, relevance_score: 0.04 }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    expect(loneNeg.applied).toBe(true);
+    expect(loneNeg.abstained).toBe(true);
+    expect(loneNeg.items).toHaveLength(0);
+  });
 });

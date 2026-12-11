@@ -8,8 +8,21 @@ import { tokenizeQueryForBm25f } from "./bm25f-retriever.ts";
 import { truncateCodePoints } from "./search.ts";
 
 export const DEFAULT_RERANK_TIMEOUT_MS = 3_500;
-export const RERANK_MAX_DOCUMENTS = 25;
+export const RERANK_MAX_DOCUMENTS = 40;
 export const RERANK_DOC_MAX_CHARS = 500;
+/**
+ * Conservative absolute floor on `[0, 1]` probability rerankers (e.g. Qwen3-Reranker,
+ * BGE-Reranker) to abstain cleanly on out-of-domain negative queries without rejecting
+ * borderline positive matches.
+ */
+export const DEFAULT_RERANK_MIN_SCORE = 0.15;
+/**
+ * Relative drop ratio applied only when the top rerank score is confident (`>= 0.50`),
+ * pruning low-relevance tail distractors while retaining strong secondary hits.
+ */
+export const DEFAULT_RERANK_RELATIVE_MIN_RATIO = 0.28;
+export const DEFAULT_RERANK_CONFIDENT_TOP_SCORE = 0.5;
+export const DEFAULT_RERANK_LOW_CONFIDENCE_CEILING = 0.35;
 
 export type RerankDegradedReason =
   | "unbound"
@@ -36,6 +49,12 @@ export interface RerankResult {
   readonly applied: boolean;
   readonly items: readonly RerankOrderedItem[];
   readonly degradedReason: RerankDegradedReason;
+  /** True when reranking succeeded on `[0, 1]` scores and all candidates fell below the relevance floor. */
+  readonly abstained?: boolean;
+  /** True when retained `[0, 1]` candidates sit in the weak-confidence band (`minScore <= top < 0.35`). */
+  readonly lowConfidence?: boolean;
+  /** Count of scored candidates filtered out by the absolute floor or relative margin gate. */
+  readonly filteredOutCount?: number;
 }
 
 const RerankResponseSchema = v.object({
@@ -61,6 +80,9 @@ function buildPassthrough(
       score: 0,
     })),
     degradedReason,
+    abstained: false,
+    lowConfidence: false,
+    filteredOutCount: 0,
   };
 }
 
@@ -87,6 +109,9 @@ function rerankWithFauxOverlap(
     applied: true,
     items: scored.slice(0, limit),
     degradedReason: null,
+    abstained: false,
+    lowConfidence: false,
+    filteredOutCount: 0,
   };
 }
 
@@ -141,13 +166,22 @@ export async function rerankCandidates(args: {
   readonly topN: number;
   readonly slot: ResolvedSlotProvider | null;
   readonly timeoutMs?: number;
+  readonly minRelevanceScore?: number;
+  readonly relativeMinRatio?: number;
+  /** Allow verifying a lone candidate (e.g. a vector-only hit susceptible to hubness false positives). */
+  readonly verifySingleCandidate?: boolean;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: FetchImpl;
   readonly lookupFn?: LookupFn;
 }): Promise<RerankResult> {
   const cleanQuery = args.query.trim();
   const topN = Math.max(1, Math.floor(args.topN));
-  if (args.candidates.length < 2 || cleanQuery.length === 0) {
+  const minCandidates =
+    args.verifySingleCandidate === true &&
+    args.slot?.provider.kind === "openai-compatible"
+      ? 1
+      : 2;
+  if (args.candidates.length < minCandidates || cleanQuery.length === 0) {
     return buildPassthrough(args.candidates, topN, "too_few_candidates");
   }
   if (!args.slot) {
@@ -250,6 +284,41 @@ export async function rerankCandidates(args: {
       score,
     }));
 
+  const isUnitInterval = ordered.every(
+    (item) => item.score >= 0 && item.score <= 1,
+  );
+  if (isUnitInterval) {
+    const topOrdered = ordered.slice(0, effectiveTopN);
+    const minScore =
+      args.minRelevanceScore !== undefined &&
+      Number.isFinite(args.minRelevanceScore)
+        ? Math.max(0, args.minRelevanceScore)
+        : DEFAULT_RERANK_MIN_SCORE;
+    const relativeRatio =
+      args.relativeMinRatio !== undefined &&
+      Number.isFinite(args.relativeMinRatio)
+        ? Math.max(0, args.relativeMinRatio)
+        : DEFAULT_RERANK_RELATIVE_MIN_RATIO;
+    const topScore = topOrdered[0]!.score;
+    const dynamicCutoff =
+      topScore >= DEFAULT_RERANK_CONFIDENT_TOP_SCORE && relativeRatio > 0
+        ? Math.max(minScore, topScore * relativeRatio)
+        : minScore;
+    const kept = topOrdered.filter((item) => item.score >= dynamicCutoff);
+    const filteredOutCount = topOrdered.length - kept.length;
+    const abstained = kept.length === 0 && topOrdered.length > 0;
+    const lowConfidence =
+      kept.length > 0 && topScore < DEFAULT_RERANK_LOW_CONFIDENCE_CEILING;
+    return {
+      applied: true,
+      items: kept,
+      degradedReason: null,
+      abstained,
+      lowConfidence,
+      filteredOutCount,
+    };
+  }
+
   if (ordered.length < effectiveTopN) {
     for (let i = 0; i < sliced.length && ordered.length < effectiveTopN; i += 1) {
       if (!bestByIndex.has(i)) {
@@ -262,5 +331,8 @@ export async function rerankCandidates(args: {
     applied: true,
     items: ordered.slice(0, effectiveTopN),
     degradedReason: null,
+    abstained: false,
+    lowConfidence: false,
+    filteredOutCount: 0,
   };
 }

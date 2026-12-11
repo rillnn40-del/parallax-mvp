@@ -9,6 +9,7 @@ import {
   type Api,
   createAssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
+import type { MessageNodeDto } from "@parallax/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServerRuntime } from "../../app.ts";
 import { type SqliteDb, closeDatabase, openDatabase } from "../../db/database.ts";
@@ -700,6 +701,173 @@ describe("Pi-native main-actor retrieval tools and replay helpers", () => {
     expect(isToolsUnsupportedError(400, "tools are not supported")).toBe(true);
     expect(isToolsUnsupportedError(500, "tools are not supported")).toBe(false);
     expect(isToolsUnsupportedError(null, "422 model does not support tools")).toBe(true);
+  });
+
+  it("folds stale historical toolResults in fixed 4-turn blocks to preserve consecutive-turn KV prompt prefixes", async () => {
+    const model: Model<Api> = {
+      id: "test-chat",
+      name: "Test Chat",
+      api: "openai-completions",
+      provider: "test",
+      baseUrl: "https://api.example.com/v1",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 4096,
+    };
+
+    const ancestry: MessageNodeDto[] = [];
+    const history: Array<{
+      readonly role: "user" | "assistant";
+      readonly content: string;
+      readonly sourceNodeIds: readonly string[];
+    }> = [];
+
+    let prevSerialized: string[] | null = null;
+    let longHorizonTurns = 0;
+    let longHorizonPrefixHits = 0;
+    let prevFolded = 0;
+    let foldEvents = 0;
+
+    for (let turn = 1; turn <= 24; turn += 1) {
+      const uId = `u_${String(turn)}`;
+      const aId = `a_${String(turn)}`;
+      const hasTool = turn % 2 === 1;
+      const uNode: MessageNodeDto = {
+        id: uId,
+        sessionId: "sess_kv",
+        parentId: ancestry.at(-1)?.id ?? null,
+        role: "user",
+        content: `问题 ${String(turn)}`,
+        siblingIndex: 0,
+        siblingCount: 1,
+        siblingIds: [uId],
+        greetingIndex: null,
+        starred: false,
+        metadata: {},
+        episodeSummary: null,
+        memoryExtractedAt: null,
+        version: 1,
+        createdAtMs: turn * 1000,
+        updatedAtMs: turn * 1000,
+      };
+      const aNode: MessageNodeDto = {
+        id: aId,
+        sessionId: "sess_kv",
+        parentId: uId,
+        role: "assistant",
+        content: `回答 ${String(turn)}`,
+        siblingIndex: 0,
+        siblingCount: 1,
+        siblingIds: [aId],
+        greetingIndex: null,
+        starred: false,
+        metadata: hasTool
+          ? {
+              toolExchanges: [
+                {
+                  api: model.api,
+                  provider: model.provider,
+                  model: model.id,
+                  timestamp: turn * 1000 + 10,
+                  toolCalls: [
+                    {
+                      id: `call_${String(turn)}`,
+                      name: "read_entry",
+                      arguments: { kind: "lorebook", id: `lore_${String(turn)}` },
+                    },
+                  ],
+                  toolResults: [
+                    {
+                      toolCallId: `call_${String(turn)}`,
+                      toolName: "read_entry",
+                      text: `正文_${String(turn)}`,
+                      entryIds: [`lore_${String(turn)}`],
+                      timestamp: turn * 1000 + 20,
+                    },
+                  ],
+                },
+              ],
+            }
+          : {},
+        episodeSummary: null,
+        memoryExtractedAt: null,
+        version: 1,
+        createdAtMs: turn * 1000 + 30,
+        updatedAtMs: turn * 1000 + 30,
+      };
+
+      if (history.length > 0) {
+        const expanded = expandHistoryWithNativeToolExchanges({
+          history,
+          ancestry,
+          currentModel: model,
+          now: 100_000,
+        });
+        const transform = createRetrievalTransformContext({
+          mutedLoreIds: new Set(),
+          toolResultMeta: expanded.toolResultMeta,
+          maxFreshnessTurns: 12,
+        });
+        const transformed = await transform(expanded.messages);
+        const activeIdsFromAncestry = collectActiveToolReadLoreIds(ancestry, 12);
+
+        const unfoldedLoreIds = new Set<string>();
+        let foldedCount = 0;
+        for (const msg of transformed) {
+          if (msg.role !== "toolResult") {
+            continue;
+          }
+          const txt = msg.content
+            .filter((b): b is { type: "text"; text: string } => b.type === "text")
+            .map((b) => b.text)
+            .join("");
+          if (txt.includes("已折叠")) {
+            foldedCount += 1;
+          } else {
+            const meta = expanded.toolResultMeta.get(msg.toolCallId);
+            for (const id of meta?.entryIds ?? []) {
+              unfoldedLoreIds.add(id);
+            }
+          }
+        }
+        // Unfolded set must stay in exact lockstep with `collectActiveToolReadLoreIds`.
+        expect(Array.from(activeIdsFromAncestry).sort()).toEqual(
+          Array.from(unfoldedLoreIds).sort(),
+        );
+
+        const serialized = transformed.map((m) =>
+          JSON.stringify({
+            role: m.role,
+            toolCallId: m.role === "toolResult" ? m.toolCallId : undefined,
+            content: m.content,
+          }),
+        );
+        if (prevSerialized !== null && turn > 13) {
+          longHorizonTurns += 1;
+          if (prevSerialized.every((line, idx) => serialized[idx] === line)) {
+            longHorizonPrefixHits += 1;
+          }
+          if (foldedCount > prevFolded) {
+            foldEvents += 1;
+          }
+        }
+        prevSerialized = serialized;
+        prevFolded = foldedCount;
+      }
+
+      ancestry.push(uNode, aNode);
+      history.push(
+        { role: "user", content: uNode.content, sourceNodeIds: [uId] },
+        { role: "assistant", content: aNode.content, sourceNodeIds: [aId] },
+      );
+    }
+
+    // With 4-turn block batching over 11 long-horizon turns (t = 14..24),
+    // only 2 batch fold boundaries fire (at t = 18 and t = 22), preserving >= 75% KV prefix hits.
+    expect(foldEvents).toBeLessThanOrEqual(2);
+    expect(longHorizonPrefixHits / longHorizonTurns).toBeGreaterThanOrEqual(0.75);
   });
 });
 

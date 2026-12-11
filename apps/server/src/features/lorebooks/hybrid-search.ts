@@ -101,6 +101,7 @@ export interface HybridLoreSearchHit {
   readonly bookName: string;
   readonly entry: LorebookEntryDto;
   readonly score: number;
+  readonly lexicalStrong?: boolean;
   readonly cosineSimilarity: number | null;
   readonly matchedBy: readonly LoreHybridMatchSource[];
   readonly tokens: number;
@@ -402,6 +403,7 @@ export async function hybridSearchLorebooks(
       bookName: item.book.name,
       entry: item.entry,
       score: item.score,
+      lexicalStrong: item.lexicalStrong,
       cosineSimilarity: item.cosine,
       matchedBy,
       tokens,

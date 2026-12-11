@@ -21,9 +21,9 @@
   - 无损导入导出 SillyTavern V1/V2/V3 角色卡（PNG / JSON）与世界书 JSON，支持用户人设（Persona）与带版本乐观锁（`412`）的 Prompt 预设块编排。
   - 完整保留 `constant`、主次关键词、正则（`re2js`）、`sticky`、一跳递归与 `at_depth` 插入规则。
 - **面向超大世界书的混合检索与按需查档**
-  - **统一单核检索引擎**：多字段 Okapi BM25F（`title / aliases / summary / content`，Node 22 原生 ICU 中文分词 + CJK 2-gram + 英文短语对 + 子句级强词保底）+ 零拷贝 `Float32Array` 精确余弦 + Welford 在线 z-score 尾部门控 + 下界锚定连续 RSF 融合 + 完整正文 SHA-256 快照缓存。
-  - **高可控工具契约**：`search_archive` 支持必含词交集过滤 `mustInclude`（自动与相关性求交、空集软回退）与 IDF 滑动窗口 KWIC 片段；`read_entry` 支持短码（`L01..L##`）解析与超长词条 `charOffset` 分段续读。
-  - **可选 Cross-Encoder 重排**：绑定兼容 `/v1/rerank` 的模型槽位后，自动对一阶段 Top-25 候选做二次精排；超时或上游异常时整批 Fail-Open 退回混合排序。
+  - **统一单核检索引擎**：多字段 Okapi BM25F（`title / aliases / summary / content`，Node 22 原生 ICU 中文分词 + 几何平均端点有效 IDF + 拉普拉斯 `1/(U+1)` 查询覆盖度门控 + 英文短语对）+ 零拷贝 `Float32Array` 精确余弦 + 中位数/MAD 稳健极值尾部门控（主/被动双模式自适应）+ 下界锚定连续 RSF 融合 + 完整正文 SHA-256 快照缓存。
+  - **高可控工具契约与缓存治理**：`search_archive` 支持必含词交集过滤 `mustInclude`（自动与相关性求交、空集软回退）与 IDF 滑动窗口 KWIC 片段；`read_entry` 支持短码（`L01..L##`）解析与超长词条 `charOffset` 分段续读；历史工具正文按 4 轮固定块边界批量折叠以保住长对话前缀 KV 缓存。
+  - **可选 Cross-Encoder 重排与拒答降噪**：绑定兼容 `/v1/rerank` 的模型槽位后，自动对一阶段 Top-40 候选（及纯向量单条枢纽候选）做二次精排，并执行保守底线拒答与强命中相对分差尾噪裁剪；超时或上游异常时整批 Fail-Open 退回混合排序。
   - **短查询按需兜底**：非富化主动查档遇到 `<= 4` 字短查询时，先零网络跑本地 BM25F，词面 0 命中时自动放行一次远程向量检索。
 - **分支级认知隔离记忆**
   - 追加式祖先链记忆，支持 `fact` / `belief` / `lie` 认知类型、`holders` 可见性隔离与分支内 `supersedes` 覆写。

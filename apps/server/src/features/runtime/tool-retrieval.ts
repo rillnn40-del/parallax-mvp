@@ -90,6 +90,12 @@ export const DEFAULT_MAX_READ_CALLS = 6;
 export const DEFAULT_MAX_TOTAL_TOOL_CALLS =
   DEFAULT_MAX_SEARCH_CALLS + DEFAULT_MAX_READ_CALLS;
 export const DEFAULT_TOOL_FRESHNESS_TURNS = 12;
+/**
+ * Fixed turn-block cadence for batch-folding expired historical `toolResult` bodies.
+ * Aligning expiration to 4-turn blocks avoids mutating the prompt prefix every turn
+ * after `DEFAULT_TOOL_FRESHNESS_TURNS`, preserving consecutive-turn KV prompt caching.
+ */
+export const DEFAULT_TOOL_FOLD_BLOCK_TURNS = 4;
 
 export interface ResolvedToolRetrievalConfig {
   readonly arm: ToolRetrievalArm;
@@ -524,7 +530,16 @@ export function createMainActorRetrievalTools(
       });
 
       let finalHits = preparedHits.slice(0, limit);
-      if (rerankSlot && preparedHits.length >= 2 && !signal?.aborted) {
+      let rerankLowConfidence = false;
+      const isSingleVectorOnlyHit =
+        preparedHits.length === 1 &&
+        !preparedHits[0]!.hit.lexicalStrong &&
+        retrieval.mustIncludeStatus !== "matched";
+      if (
+        rerankSlot &&
+        (preparedHits.length >= 2 || isSingleVectorOnlyHit) &&
+        !signal?.aborted
+      ) {
         const reranked = await rerankCandidates({
           query,
           candidates: preparedHits.map((item) => ({
@@ -539,10 +554,15 @@ export function createMainActorRetrievalTools(
           })),
           topN: limit,
           slot: rerankSlot,
+          verifySingleCandidate: isSingleVectorOnlyHit,
+          ...(retrieval.mustIncludeStatus === "matched"
+            ? { relativeMinRatio: 0 }
+            : {}),
           signal,
           fetchImpl,
           lookupFn,
         });
+        rerankLowConfidence = reranked.applied && reranked.lowConfidence === true;
         finalHits = reranked.items
           .map((ordered) => preparedHits[ordered.index])
           .filter(
@@ -558,6 +578,11 @@ export function createMainActorRetrievalTools(
         finalHits.length > 0
       ) {
         loreLines.push(formatMustIncludeRelaxedNotice(retrieval.mustIncludeTerms));
+      }
+      if (rerankLowConfidence && finalHits.length > 0) {
+        loreLines.push(
+          "注意：以下档案条目仅与本次查询存在弱关联，若与当前剧情不符请直接忽略，切勿强行套用。",
+        );
       }
       for (const { detail, cached, kwic } of finalHits) {
         const summary = cached?.summary || detail.snippet120;
@@ -647,17 +672,83 @@ export function createMainActorRetrievalTools(
 export interface HistoricalToolResultMeta {
   readonly entryIds: readonly string[];
   readonly turnsAgo: number;
+  readonly turnIndex?: number;
+  readonly totalTurns?: number;
+}
+
+/**
+ * Determines whether a historical tool result turn should be folded into a compact
+ * placeholder. When `turnIndex` and `totalTurns` are available and `maxFreshnessTurns > 0`,
+ * expiration snaps to fixed `foldBlockTurns` boundaries so prefixes stay byte-identical
+ * for `(foldBlockTurns - 1)` consecutive turns between batch folds.
+ */
+export function isHistoricalToolTurnExpired(args: {
+  readonly turnsAgo: number;
+  readonly turnIndex?: number;
+  readonly totalTurns?: number;
+  readonly maxFreshnessTurns: number;
+  readonly foldBlockTurns?: number;
+}): boolean {
+  const maxFreshness = Math.max(0, Math.floor(args.maxFreshnessTurns));
+  if (maxFreshness === 0) {
+    return args.turnsAgo > 0;
+  }
+  const requestedBlock = Math.max(
+    1,
+    Math.floor(args.foldBlockTurns ?? DEFAULT_TOOL_FOLD_BLOCK_TURNS),
+  );
+  const effectiveBlock = Math.min(requestedBlock, maxFreshness);
+  if (
+    args.turnIndex !== undefined &&
+    args.totalTurns !== undefined &&
+    effectiveBlock > 1
+  ) {
+    const rawCutoff = args.totalTurns - 1 - maxFreshness;
+    if (rawCutoff <= 0) {
+      return false;
+    }
+    const alignedCutoff = Math.floor(rawCutoff / effectiveBlock) * effectiveBlock;
+    return args.turnIndex < alignedCutoff;
+  }
+  return args.turnsAgo > maxFreshness;
+}
+
+function buildAncestryAssistantTurnIndexMap(
+  ancestry: readonly MessageNodeDto[],
+): {
+  readonly indexByNodeId: Map<string, number>;
+  readonly totalAssistantTurns: number;
+} {
+  const dialogNodes = ancestry.filter(
+    (node) => node.role === "user" || node.role === "assistant",
+  );
+  const priorCount =
+    dialogNodes.length > 0 && dialogNodes[dialogNodes.length - 1]?.role === "user"
+      ? dialogNodes.length - 1
+      : dialogNodes.length;
+  const indexByNodeId = new Map<string, number>();
+  let assistantIdx = 0;
+  for (let i = 0; i < priorCount; i += 1) {
+    const node = dialogNodes[i]!;
+    if (node.role !== "assistant") {
+      continue;
+    }
+    indexByNodeId.set(node.id, assistantIdx);
+    assistantIdx += 1;
+  }
+  return { indexByNodeId, totalAssistantTurns: assistantIdx };
 }
 
 /**
  * Collects lorebook entry IDs fetched via successful `read_entry` tool calls
- * still sitting unfolded (`turnsAgo <= maxFreshnessTurns`) in prior ancestry,
- * so dynamic ST keyword injection skips verbatim duplicates without mutating
- * the byte-stable static catalog prefix.
+ * still sitting unfolded in prior ancestry (using the same block-aligned expiration
+ * boundary as `createRetrievalTransformContext`), so dynamic ST keyword injection
+ * skips verbatim duplicates without mutating the byte-stable static catalog prefix.
  */
 export function collectActiveToolReadLoreIds(
   ancestry: readonly MessageNodeDto[],
   maxFreshnessTurns = DEFAULT_TOOL_FRESHNESS_TURNS,
+  foldBlockTurns = DEFAULT_TOOL_FOLD_BLOCK_TURNS,
 ): Set<string> {
   const dialogNodes = ancestry.filter(
     (node) => node.role === "user" || node.role === "assistant",
@@ -666,14 +757,28 @@ export function collectActiveToolReadLoreIds(
     dialogNodes.length > 0 && dialogNodes[dialogNodes.length - 1]?.role === "user"
       ? dialogNodes.length - 1
       : dialogNodes.length;
+  const { indexByNodeId, totalAssistantTurns } =
+    buildAncestryAssistantTurnIndexMap(ancestry);
   const activeIds = new Set<string>();
   for (let i = 0; i < priorCount; i += 1) {
     const node = dialogNodes[i]!;
     if (node.role !== "assistant") {
       continue;
     }
-    const turnsAgo = Math.max(0, Math.floor((priorCount - i) / 2));
-    if (turnsAgo > maxFreshnessTurns) {
+    const turnIndex = indexByNodeId.get(node.id);
+    const turnsAgo =
+      turnIndex !== undefined
+        ? Math.max(0, totalAssistantTurns - 1 - turnIndex)
+        : Math.max(0, Math.floor((priorCount - i) / 2));
+    if (
+      isHistoricalToolTurnExpired({
+        turnsAgo,
+        turnIndex,
+        totalTurns: totalAssistantTurns,
+        maxFreshnessTurns,
+        foldBlockTurns,
+      })
+    ) {
       continue;
     }
     const exchanges = node.metadata.toolExchanges;
@@ -710,17 +815,36 @@ export function expandHistoryWithNativeToolExchanges(args: {
   readonly ancestry: readonly MessageNodeDto[];
   readonly currentModel: Model<Api>;
   readonly now?: number;
+  readonly maxFreshnessTurns?: number;
+  readonly foldBlockTurns?: number;
 }): {
   readonly messages: AgentMessage[];
   readonly toolResultMeta: Map<string, HistoricalToolResultMeta>;
   readonly recentlyReadLoreIds: Set<string>;
 } {
   const now = args.now ?? Date.now();
+  const maxFreshnessTurns =
+    args.maxFreshnessTurns ?? DEFAULT_TOOL_FRESHNESS_TURNS;
+  const foldBlockTurns = args.foldBlockTurns ?? DEFAULT_TOOL_FOLD_BLOCK_TURNS;
   const nodeById = new Map(args.ancestry.map((node) => [node.id, node]));
+  const {
+    indexByNodeId: ancestryAssistantIndexById,
+    totalAssistantTurns: ancestryAssistantTurns,
+  } = buildAncestryAssistantTurnIndexMap(args.ancestry);
   const totalMessages = args.history.length;
+  let historyAssistantTurns = 0;
+  for (const entry of args.history) {
+    if (entry.role === "assistant") {
+      historyAssistantTurns += 1;
+    }
+  }
+  const useAncestryTurnGrid =
+    ancestryAssistantTurns > 0 && ancestryAssistantTurns >= historyAssistantTurns;
+
   const messages: AgentMessage[] = [];
   const toolResultMeta = new Map<string, HistoricalToolResultMeta>();
   const recentlyReadLoreIds = new Set<string>();
+  let historyAssistantIdx = 0;
 
   for (let i = 0; i < totalMessages; i += 1) {
     const entry = args.history[i]!;
@@ -734,12 +858,27 @@ export function expandHistoryWithNativeToolExchanges(args: {
       continue;
     }
 
-    const turnsAgo = Math.max(0, Math.floor((totalMessages - i) / 2));
+    const currentHistoryAssistantIdx = historyAssistantIdx;
+    historyAssistantIdx += 1;
+
+    const fallbackTurnsAgo = Math.max(0, Math.floor((totalMessages - i) / 2));
     for (const nodeId of entry.sourceNodeIds ?? []) {
       const exchanges = nodeById.get(nodeId)?.metadata.toolExchanges;
       if (!exchanges || exchanges.length === 0) {
         continue;
       }
+      const ancestryIdx = useAncestryTurnGrid
+        ? ancestryAssistantIndexById.get(nodeId)
+        : undefined;
+      const turnIndex =
+        ancestryIdx !== undefined ? ancestryIdx : currentHistoryAssistantIdx;
+      const totalTurns =
+        ancestryIdx !== undefined ? ancestryAssistantTurns : historyAssistantTurns;
+      const turnsAgo =
+        totalTurns > 0
+          ? Math.max(0, totalTurns - 1 - turnIndex)
+          : fallbackTurnsAgo;
+
       for (const exchange of exchanges) {
         const assistantCallMsg: AssistantMessage = {
           role: "assistant",
@@ -773,11 +912,22 @@ export function expandHistoryWithNativeToolExchanges(args: {
         messages.push(assistantCallMsg);
         for (const tr of exchange.toolResults) {
           const entryIds = tr.entryIds ?? [];
-          toolResultMeta.set(tr.toolCallId, { entryIds, turnsAgo });
+          toolResultMeta.set(tr.toolCallId, {
+            entryIds,
+            turnsAgo,
+            turnIndex,
+            totalTurns,
+          });
           if (
             tr.toolName === "read_entry" &&
             !tr.isError &&
-            turnsAgo <= DEFAULT_TOOL_FRESHNESS_TURNS
+            !isHistoricalToolTurnExpired({
+              turnsAgo,
+              turnIndex,
+              totalTurns,
+              maxFreshnessTurns,
+              foldBlockTurns,
+            })
           ) {
             for (const id of entryIds) {
               recentlyReadLoreIds.add(id);
@@ -823,9 +973,11 @@ export function createRetrievalTransformContext(args: {
   readonly mutedLoreIds: ReadonlySet<string>;
   readonly toolResultMeta: ReadonlyMap<string, HistoricalToolResultMeta>;
   readonly maxFreshnessTurns?: number;
+  readonly foldBlockTurns?: number;
 }): NonNullable<AgentLoopConfig["transformContext"]> {
   const maxFreshnessTurns =
     args.maxFreshnessTurns ?? DEFAULT_TOOL_FRESHNESS_TURNS;
+  const foldBlockTurns = args.foldBlockTurns ?? DEFAULT_TOOL_FOLD_BLOCK_TURNS;
 
   return async (messages) => {
     let changed = false;
@@ -845,7 +997,15 @@ export function createRetrievalTransformContext(args: {
           content: [{ type: "text" as const, text: "[已静音条目，正文已省略]" }],
         };
       }
-      if (meta.turnsAgo > maxFreshnessTurns) {
+      if (
+        isHistoricalToolTurnExpired({
+          turnsAgo: meta.turnsAgo,
+          turnIndex: meta.turnIndex,
+          totalTurns: meta.totalTurns,
+          maxFreshnessTurns,
+          foldBlockTurns,
+        })
+      ) {
         changed = true;
         const idHint =
           meta.entryIds.length > 0 ? ` (${meta.entryIds.join(", ")})` : "";

@@ -672,14 +672,16 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     expect(bridgeTokens.get("b:法学")?.weight).toBeLessThan(0.85);
   });
 
-  it("demotes high-DF CJK bigrams from triggering standalone lexical recall below the vector tail gate", () => {
+  it("gates glue-bigram grazing via geometric-mean bigram IDF and Laplace 1/(U+1) query coverage", () => {
+    // 1. High-DF noise bigram (`b:的剑` in 6/20 docs) must not qualify unrelated docs below the vector gate,
+    // while matching the actual entity (`艾莉丝`) qualifies cleanly.
     const entries: LorebookEntryDto[] = [];
     for (let i = 0; i < 20; i += 1) {
       entries.push(
         makeEntry({
           id: `e_${String(i).padStart(2, "0")}`,
           name: `条目${String(i)}`,
-          content: i === 0 ? "艾莉拿着铁器" : i <= 6 ? "他打造的剑" : "无关记录内容",
+          content: i === 0 ? "艾莉丝拿着铁器" : i <= 6 ? "他打造的剑" : "无关记录内容",
         }),
       );
     }
@@ -696,12 +698,11 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
       queryEmbedding: { model: "mock-embed", vector: unitVec(1, 0) },
       limit: 20,
     });
-
-    // Rare bigram `b:艾莉` (1/20 = 5%) qualifies e_00; high-DF bigram `b:的剑` (6/20 = 30% > 20%) does not.
     expect(res.hits.map((h) => h.entry.id)).toEqual(["e_00"]);
 
-    // Even when a glue bigram itself is rare (`b:的剑` = 1/20 = 5% <= 20%), a high standalone
-    // endpoint DF (`w:的` = 18/20 = 90% > 80%) still demotes it from standalone lexical triggering.
+    // 2. Even when `b:的剑` itself is rare (1/20 = 5%), geometric-mean endpoint damping smoothly
+    // crushes glue-particle adjacency ("的" in 90% of docs) so even a 2-char entity prefix ("艾莉")
+    // qualifies while "他打造的剑" stays blocked.
     const rareGlueEntries: LorebookEntryDto[] = [];
     for (let i = 0; i < 20; i += 1) {
       rareGlueEntries.push(
@@ -1158,12 +1159,12 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     ]);
   });
 
-  it("recalls OOV CJK names whose middle character crosses endpoint DF threshold without regressing glue-bigram noise", () => {
+  it("recalls recurring OOV CJK names (>20% DF & >80% endpoint char) via continuous coverage without regressing glue-bigram noise", () => {
     const entries: LorebookEntryDto[] = [
       makeEntry({
         id: "e_bimawen",
-        name: "官职卷",
-        content: "天庭御马监授其弼马温一职，日夜看管天马。",
+        name: "官封弼马心何足",
+        content: "天庭御马监授其弼马温一职，日夜看管天马，弼马温之名传遍天宫。",
       }),
       makeEntry({
         id: "e_alice",
@@ -1175,20 +1176,33 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
         name: "铁匠铺",
         content: "工匠展示他打造的剑与长枪，也在门外拴了一匹马。",
       }),
+      makeEntry({
+        id: "e_capital",
+        name: "王都",
+        content: "王都位于河谷中央，城墙高耸。",
+      }),
+      makeEntry({
+        id: "e_izumi",
+        name: "和泉",
+        content: "少年剑客和泉来自东方山谷。",
+      }),
     ];
-    // Populate 27 long-chapter-like background docs so standalone "马", "的", "了", "在" all exceed 80% DF.
-    for (let i = 0; i < 27; i += 1) {
+    // Populate 35 long-chapter-like background docs so:
+    // - standalone "马", "的", "了", "在" all exceed 85% DF
+    // - recurring OOV name "弼马温" itself exceeds 25% DF (10/40 docs, breaking any 20% binary DF cutoff!)
+    for (let i = 0; i < 35; i += 1) {
+      const mentionBimawen = i < 9 ? "曾戏称他作弼马温，" : "";
       entries.push(
         makeEntry({
           id: `e_bg_${String(i).padStart(2, "0")}`,
           name: `第${String(i + 1)}回`,
-          content: `众人在营寨外整顿，的 确 了 然 在 心，又牵出一匹马向前行军第${String(i + 1)}里。`,
+          content: `众人在营寨外整顿，的 确 了 然 在 心，${mentionBimawen}又牵出一匹马向前行军第${String(i + 1)}里。`,
         }),
       );
     }
     const book = makeBook(entries);
 
-    // 1. "弼马温" is split into 弼|马|温 where high-DF "马" touches both bigrams -> per-clause fallback recovers it at #1.
+    // 1. Recurring OOV proper noun "弼马温" (25% DF, middle char "马" >90% DF) ranks #1 on pure BM25F.
     const bimawen = retrieveLorebooksBm25f({
       books: [book],
       queryText: "弼马温",
@@ -1197,14 +1211,32 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(bimawen.hits[0]?.entry.id).toBe("e_bimawen");
 
-    // 2. Multi-clause query still lets the "弼马温" clause recall e_bimawen even if the first clause is absent from e_bimawen.
-    const multiClause = retrieveLorebooksBm25f({
-      books: [book],
-      queryText: "孙悟空 弼马温",
-      queryEmbedding: null,
-      limit: 5,
-    });
-    expect(multiClause.hits[0]?.entry.id).toBe("e_bimawen");
+    // 2. Question-wrapped entity queries ("我在王都", "和泉在哪") and long conversational sentences
+    // cleanly recall their target entity without noise.
+    expect(
+      retrieveLorebooksBm25f({
+        books: [book],
+        queryText: "我在王都",
+        queryEmbedding: null,
+        limit: 5,
+      }).hits.map((h) => h.entry.id),
+    ).toEqual(["e_capital"]);
+    expect(
+      retrieveLorebooksBm25f({
+        books: [book],
+        queryText: "和泉在哪",
+        queryEmbedding: null,
+        limit: 5,
+      }).hits.map((h) => h.entry.id),
+    ).toEqual(["e_izumi"]);
+    expect(
+      retrieveLorebooksBm25f({
+        books: [book],
+        queryText: "昨晚在酒馆遇见了艾莉丝，她好像很伤心",
+        queryEmbedding: null,
+        limit: 5,
+      }).hits.map((h) => h.entry.id),
+    ).toEqual(["e_alice"]);
 
     // 3. Anti-regression: "艾莉丝的剑" must STILL block unrelated "他打造的剑".
     const aliceSword = retrieveLorebooksBm25f({
@@ -1215,7 +1247,7 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(aliceSword.hits.map((h) => h.entry.id)).toEqual(["e_alice"]);
 
-    // 4. Adversarial anti-regression: nonexistent prefix "阿卡莎的剑" must NOT promote "的剑" onto "他打造的剑".
+    // 4. Adversarial anti-regression: nonexistent prefix "阿卡莎的剑" must NOT match "他打造的剑".
     const missingPrefix = retrieveLorebooksBm25f({
       books: [book],
       queryText: "阿卡莎的剑",
@@ -1224,7 +1256,7 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(missingPrefix.hits).toHaveLength(0);
 
-    // 5. Pure glue characters (both endpoints > 80% DF) must stay blocked.
+    // 5. Pure glue characters (all endpoints near 100% DF) stay blocked by minimum effective info mass.
     const pureGlue = retrieveLorebooksBm25f({
       books: [book],
       queryText: "的了在",
@@ -1232,5 +1264,120 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
       limit: 5,
     });
     expect(pureGlue.hits).toHaveLength(0);
+  });
+
+  it("applies robust median/MAD extreme-value vector gating to both passive rerank_only and active multi-positive corpora", () => {
+    // 1. Passive rerank_only on high-baseline anisotropic embeddings (N = 30, background 0.56 +- 0.04 > 0.55):
+    // casual chitchat must NOT flood passive recall, while a genuine semantic outlier (0.79) still recalls cleanly.
+    const entries30: LorebookEntryDto[] = [];
+    const highBaselineVecs = new Map<string, Float32Array>();
+    const offsets = [-0.05, -0.03, -0.02, -0.01, 0, 0.01, 0.02, 0.03, 0.04, 0.05];
+    for (let i = 0; i < 30; i += 1) {
+      const id = `hb_${String(i).padStart(2, "0")}`;
+      entries30.push(
+        makeEntry({
+          id,
+          name: `港务条目${String(i)}`,
+          content: `这是苍星港码头第${String(i)}份常规记录。`,
+        }),
+      );
+      const c = 0.56 + offsets[i % offsets.length]!;
+      highBaselineVecs.set(id, unitVec(c, Math.sqrt(1 - c * c)));
+    }
+    const book30 = makeBook(entries30);
+
+    const passiveNoise = retrieveLorebooksBm25f({
+      books: [book30],
+      vectorMap: highBaselineVecs,
+      vectorMapModel: "anisotropic-v1",
+      queryText: "今天早饭吃得挺饱的咱们出门散步吧",
+      queryEmbedding: { model: "anisotropic-v1", vector: unitVec(1, 0) },
+      lexicalMode: "rerank_only",
+      minVectorOnlyCosine: 0.55,
+      limit: 5,
+    });
+    expect(passiveNoise.hits).toHaveLength(0);
+
+    const passiveWithTrueHit = new Map(highBaselineVecs);
+    passiveWithTrueHit.set("hb_12", unitVec(0.79, Math.sqrt(1 - 0.79 * 0.79)));
+    const passivePos = retrieveLorebooksBm25f({
+      books: [book30],
+      vectorMap: passiveWithTrueHit,
+      vectorMapModel: "anisotropic-v1",
+      queryText: "刚才听说地下室里的潮汐主引擎快过热了",
+      queryEmbedding: { model: "anisotropic-v1", vector: unitVec(1, 0) },
+      lexicalMode: "rerank_only",
+      minVectorOnlyCosine: 0.55,
+      limit: 5,
+    });
+    expect(passivePos.hits.map((h) => h.entry.id)).toEqual(["hb_12"]);
+
+    // 2. Multi-positive semantic cluster (4/20 = 20% of corpus are genuine hits at cos = 0.62,
+    // background at 0.24 +- 0.04): robust median/MAD stays anchored on background and recalls all 4,
+    // whereas naive mean/std gets inflated by the 4 hits and masks them.
+    const entries20 = entries30.slice(0, 20);
+    const clusterVecs = new Map<string, Float32Array>();
+    const clusterTargets = new Set(["hb_01", "hb_05", "hb_09", "hb_14"]);
+    for (let i = 0; i < 20; i += 1) {
+      const id = entries20[i]!.id;
+      const c = clusterTargets.has(id)
+        ? 0.62
+        : 0.24 + ((i % 5) - 2) * 0.02; // 0.20..0.28
+      clusterVecs.set(id, unitVec(c, Math.sqrt(1 - c * c)));
+    }
+    const clusterRes = retrieveLorebooksBm25f({
+      books: [makeBook(entries20)],
+      vectorMap: clusterVecs,
+      vectorMapModel: "cluster-v1",
+      queryText: "完全不重合字面的多条目语义集群检索",
+      queryEmbedding: { model: "cluster-v1", vector: unitVec(1, 0) },
+      limit: 10,
+    });
+    expect(clusterRes.hits.map((h) => h.entry.id).sort()).toEqual([
+      "hb_01",
+      "hb_05",
+      "hb_09",
+      "hb_14",
+    ]);
+
+    // 3. Active hybrid Gaussian-like negative noise on N = 60 corpus (max random noise z ~ 2.1):
+    // corpus-size extreme-value floor (sqrt(2 ln N)) blocks random noise while passing a real hit (z ~ 4.2).
+    const entries60: LorebookEntryDto[] = [];
+    const gaussianNoiseVecs = new Map<string, Float32Array>();
+    for (let i = 0; i < 60; i += 1) {
+      const id = `gn_${String(i).padStart(2, "0")}`;
+      entries60.push(
+        makeEntry({
+          id,
+          name: `卷宗${String(i)}`,
+          content: `港区普通货运账目明细第${String(i)}号。`,
+        }),
+      );
+      // 59 entries spread around 0.56 +- 0.035, one random upper-tail noise entry at 0.64 (z ~ 2.1)
+      const c = i === 59 ? 0.64 : 0.56 + ((i % 7) - 3) * 0.015;
+      gaussianNoiseVecs.set(id, unitVec(c, Math.sqrt(1 - c * c)));
+    }
+    const book60 = makeBook(entries60);
+    const activeNoise = retrieveLorebooksBm25f({
+      books: [book60],
+      vectorMap: gaussianNoiseVecs,
+      vectorMapModel: "anisotropic-v1",
+      queryText: "微波炉加热说明书",
+      queryEmbedding: { model: "anisotropic-v1", vector: unitVec(1, 0) },
+      limit: 5,
+    });
+    expect(activeNoise.hits).toHaveLength(0);
+
+    const activeWithHit = new Map(gaussianNoiseVecs);
+    activeWithHit.set("gn_18", unitVec(0.76, Math.sqrt(1 - 0.76 * 0.76)));
+    const activePos = retrieveLorebooksBm25f({
+      books: [book60],
+      vectorMap: activeWithHit,
+      vectorMapModel: "anisotropic-v1",
+      queryText: "纯语义改写命中目标",
+      queryEmbedding: { model: "anisotropic-v1", vector: unitVec(1, 0) },
+      limit: 5,
+    });
+    expect(activePos.hits.map((h) => h.entry.id)).toEqual(["gn_18"]);
   });
 });

@@ -14,6 +14,7 @@ export const DEFAULT_RRF_K = 60;
 export const DEFAULT_CONVEX_VECTOR_ALPHA = 0.2;
 export const DEFAULT_ACTIVE_VECTOR_ONLY_MIN_COSINE = 0.38;
 export const DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE = 1.5;
+export const DEFAULT_PASSIVE_VECTOR_ONLY_MIN_Z_SCORE = 2.0;
 export const DEFAULT_KWIC_WINDOW_CHARS = 140;
 export const MAX_MUST_INCLUDE_TERMS = 4;
 export const MAX_MUST_INCLUDE_TERM_CHARS = 40;
@@ -37,10 +38,17 @@ const NON_CJK_PHRASE_WEIGHT = 0.35;
 const EXACT_SINGLE_CJK_WEIGHT = 1.0;
 const INNER_SINGLE_CJK_WEIGHT = 0.4;
 const CJK_BIGRAM_WEIGHT = 0.85;
-const MIN_CORPUS_FOR_BIGRAM_DF_GATE = 15;
-const MIN_CORPUS_FOR_VECTOR_STATS = 15;
-const MAX_STRONG_BIGRAM_DF_RATIO = 0.2;
-const MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO = 0.8;
+const MIN_CORPUS_FOR_STATS = 15;
+const MAD_TO_SIGMA = 1.4826;
+/**
+ * Capped extreme-value Z ceiling tuned for correlated real-world RP/novel corpora
+ * (effective independent DoF << N): blocks flat high-baseline noise while preserving
+ * genuine vector-rank-#1 hits (zMad ~ 2.6-2.8) on homogeneous 100+ entry books.
+ */
+const MAX_ADAPTIVE_ACTIVE_Z_SCORE = 2.5;
+const MAX_ADAPTIVE_PASSIVE_Z_SCORE = 2.85;
+const PASSIVE_Z_EXTRA_MARGIN = 0.35;
+const MIN_LEXICAL_INFO_MASS = 0.1;
 const MUST_INCLUDE_KWIC_BOOST = 2.0;
 const KWIC_BOUNDARY_SLACK = 12;
 const MAX_KWIC_OUTPUT_CHARS = 158;
@@ -106,6 +114,8 @@ export interface Bm25fLoreSearchHit {
   readonly entry: LorebookEntryDto;
   readonly score: number;
   readonly bm25Score: number;
+  /** True when the entry passed the lexical information-mass gate on its own (not vector-only). */
+  readonly lexicalStrong: boolean;
   readonly matchedWord: boolean;
   readonly matchedSubgram: boolean;
   readonly cosine: number | null;
@@ -161,25 +171,35 @@ function compareCodePoints(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function smoothedIdf(docCount: number, docFreq: number): number {
+  // Clamp unseen query terms to df = 1 so OOV tokens weigh the same as a unique
+  // 1-in-N entity rather than taking an artificial 3x jump on small corpora.
+  const effectiveDf = Math.max(1, docFreq);
+  return Math.log((docCount - effectiveDf + 0.5) / (effectiveDf + 0.5) + 1);
+}
+
 /**
- * Counts how many endpoints (0, 1, or 2) of a `b:` bigram appear as a standalone single-char
- * `w:` segment in more than `MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO` of documents (e.g.
- * grammatical glue particles like "的"/"了"/"在"), reusing the compiled `df` table.
+ * Computes effective term IDF, smoothly bounding CJK `b:` bigrams by the geometric
+ * mean of their two standalone single-char endpoint IDFs (`sqrt(IDF(w:c0) * IDF(w:c1))`).
+ * This eliminates bigram sparsity inflation for glue-particle adjacencies (e.g. "的剑", "的了")
+ * across all document lengths without hard binary DF cutoffs or stopword lists.
  */
-function countHighDfBigramEndpoints(
-  bigramKey: string,
+function computeEffectiveIdf(
+  key: string,
   df: ReadonlyMap<string, number>,
   docCount: number,
-): 0 | 1 | 2 {
-  const chars = Array.from(bigramKey.slice(2));
-  if (chars.length !== 2) {
-    return 0;
+): number {
+  const raw = smoothedIdf(docCount, df.get(key) ?? 0);
+  if (!key.startsWith("b:")) {
+    return raw;
   }
-  const leftHigh =
-    (df.get(`w:${chars[0]!}`) ?? 0) / docCount > MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO;
-  const rightHigh =
-    (df.get(`w:${chars[1]!}`) ?? 0) / docCount > MAX_STRONG_BIGRAM_ENDPOINT_DF_RATIO;
-  return leftHigh && rightHigh ? 2 : leftHigh || rightHigh ? 1 : 0;
+  const chars = Array.from(key.slice(2));
+  if (chars.length !== 2) {
+    return raw;
+  }
+  const leftIdf = smoothedIdf(docCount, df.get(`w:${chars[0]!}`) ?? 0);
+  const rightIdf = smoothedIdf(docCount, df.get(`w:${chars[1]!}`) ?? 0);
+  return Math.min(raw, Math.sqrt(leftIdf * rightIdf));
 }
 
 function addDocumentFieldTokens(
@@ -238,22 +258,19 @@ function addDocumentFieldTokens(
   return length;
 }
 
-function tokenizeQueryWithClauses(
+function tokenizeQueryInternal(
   queryText: string,
   includeCjkSubgrams = DEFAULT_INCLUDE_CJK_SUBGRAMS,
 ): {
   readonly tokens: Bm25fQueryToken[];
-  readonly clauseTokenKeys: readonly (readonly string[])[];
+  readonly unitCount: number;
 } {
   const norm = normalizeText(queryText).trim();
   if (norm.length === 0) {
-    return { tokens: [], clauseTokenKeys: [] };
+    return { tokens: [], unitCount: 0 };
   }
   const weights = new Map<string, { weight: number; strong: boolean }>();
-  const clauseTokenKeys: string[][] = [];
-  let activeClauseKeys: Set<string> | null = null;
   const setMaxWeight = (key: string, weight: number, strong: boolean): void => {
-    activeClauseKeys?.add(key);
     const prev = weights.get(key);
     if (prev === undefined) {
       weights.set(key, { weight, strong });
@@ -265,18 +282,17 @@ function tokenizeQueryWithClauses(
     });
   };
 
+  let unitCount = 0;
   for (const clause of norm.split(/\s+/u)) {
     if (clause.length === 0) {
       continue;
     }
-    const currentClauseKeys = new Set<string>();
-    activeClauseKeys = currentClauseKeys;
     const clauseChars = Array.from(clause);
     const isStandaloneSingleCjk =
       clauseChars.length === 1 && CJK_CHAR_RE.test(clause);
     if (isStandaloneSingleCjk) {
       setMaxWeight(`w:${clause}`, EXACT_SINGLE_CJK_WEIGHT, true);
-      clauseTokenKeys.push(Array.from(currentClauseKeys));
+      unitCount += 1;
       continue;
     }
     const multiCharCjkSpans: Array<{
@@ -305,6 +321,9 @@ function tokenizeQueryWithClauses(
         if (includeCjkSubgrams) {
           wordWeight = COVERED_CJK_WORD_WEIGHT;
         }
+        unitCount += 1;
+      } else if (!isCjk) {
+        unitCount += 1;
       }
       setMaxWeight(`w:${seg}`, wordWeight, !isInnerSingle);
     }
@@ -321,6 +340,7 @@ function tokenizeQueryWithClauses(
         }
         const findSpan = (pos: number) =>
           multiCharCjkSpans.find((span) => pos >= span.start && pos < span.end);
+        let oovBigramsInRun = 0;
         for (let i = 0; i < chars.length - 1; i += 1) {
           const leftSpan = findSpan(charStarts[i]!);
           const rightSpan = findSpan(charStarts[i + 1]!);
@@ -330,7 +350,8 @@ function tokenizeQueryWithClauses(
               COVERED_CJK_BIGRAM_BUDGET / (leftSpan.segLen - 1),
               true,
             );
-          } else if (leftSpan && rightSpan) {
+          } else if (leftSpan || rightSpan) {
+            // Any bigram crossing into/out of a known multi-char dictionary word is refinement only.
             setMaxWeight(
               `b:${chars[i]!}${chars[i + 1]!}`,
               CROSS_WORD_CJK_BIGRAM_WEIGHT,
@@ -338,16 +359,16 @@ function tokenizeQueryWithClauses(
             );
           } else {
             setMaxWeight(`b:${chars[i]!}${chars[i + 1]!}`, CJK_BIGRAM_WEIGHT, true);
+            oovBigramsInRun += 1;
           }
+        }
+        if (oovBigramsInRun > 0) {
+          unitCount += Math.max(1, Math.ceil(oovBigramsInRun / 2));
         }
         match = CJK_RUN_RE.exec(clause);
       }
     }
-    if (currentClauseKeys.size > 0) {
-      clauseTokenKeys.push(Array.from(currentClauseKeys));
-    }
   }
-  activeClauseKeys = null;
 
   // Emit adjacent non-CJK word pairs (`p:<w1> <w2>`) across horizontal whitespace/hyphens
   // without crossing punctuation or line breaks, mirroring cross-word CJK bigram refinement.
@@ -380,7 +401,7 @@ function tokenizeQueryWithClauses(
       weight: info.weight,
       canTriggerStandalone: info.strong,
     })),
-    clauseTokenKeys,
+    unitCount,
   };
 }
 
@@ -392,7 +413,7 @@ export function tokenizeQueryForBm25f(
   queryText: string,
   includeCjkSubgrams = DEFAULT_INCLUDE_CJK_SUBGRAMS,
 ): Bm25fQueryToken[] {
-  return tokenizeQueryWithClauses(queryText, includeCjkSubgrams).tokens;
+  return tokenizeQueryInternal(queryText, includeCjkSubgrams).tokens;
 }
 
 export function normalizeMustIncludeTerms(
@@ -690,7 +711,7 @@ function accumulateWeightedFieldTf(
 function computeBm25fScores(
   snapshot: CompiledCorpusSnapshot,
   queryTokens: readonly Bm25fQueryToken[],
-  clauseTokenKeys: readonly (readonly string[])[],
+  unitCount: number,
   isEligible: (docIdx: number) => boolean,
 ): {
   readonly scores: Map<number, number>;
@@ -709,46 +730,19 @@ function computeBm25fScores(
   }
 
   const pseudoTf = new Map<number, number>();
+  const matchedCoreMass = new Map<number, number>();
   const n = snapshot.docCount;
 
-  // Per-clause fallback: if endpoint DF gating demotes *every* strong token in a clause
-  // (e.g. an OOV proper noun whose middle character is domain-frequent in long documents),
-  // restore rare bigrams in that clause whose other endpoint is not high-DF.
-  // Checking structural survival before skipping df === 0 ensures nonexistent prefixes
-  // like "阿卡莎的剑" never promote a trailing glue bigram ("的剑").
-  const promotedFallbackBigrams = new Set<string>();
-  if (n >= MIN_CORPUS_FOR_BIGRAM_DF_GATE) {
-    const tokenByKey = new Map(queryTokens.map((t) => [t.key, t]));
-    for (const clauseKeys of clauseTokenKeys) {
-      let hasUndemotedStrong = false;
-      const fallbackCandidates: string[] = [];
-      for (const key of clauseKeys) {
-        const token = tokenByKey.get(key);
-        if (!token || !token.canTriggerStandalone) {
-          continue;
-        }
-        if (!key.startsWith("b:")) {
-          hasUndemotedStrong = true;
-          break;
-        }
-        const docFreq = snapshot.df.get(key) ?? 0;
-        if (docFreq / n > MAX_STRONG_BIGRAM_DF_RATIO) {
-          continue;
-        }
-        const highEndpoints = countHighDfBigramEndpoints(key, snapshot.df, n);
-        if (highEndpoints === 0) {
-          hasUndemotedStrong = true;
-          break;
-        }
-        if (highEndpoints === 1) {
-          fallbackCandidates.push(key);
-        }
-      }
-      if (!hasUndemotedStrong) {
-        for (const key of fallbackCandidates) {
-          promotedFallbackBigrams.add(key);
-        }
-      }
+  // Total query core mass for parameter-free Laplace `1/(U+1)` coverage admission.
+  // On corpora with `N >= 15`, weight by effective IDF (including OOV tokens clamped at df=1);
+  // on tiny corpora (`N < 15`), fall back to pure query token weight to avoid small-N IDF collapse.
+  const useIdfCoverage = n >= MIN_CORPUS_FOR_STATS;
+  let totalCoreMass = 0;
+  for (const token of queryTokens) {
+    if (token.canTriggerStandalone) {
+      totalCoreMass += useIdfCoverage
+        ? token.weight * computeEffectiveIdf(token.key, snapshot.df, n)
+        : token.weight;
     }
   }
 
@@ -757,7 +751,7 @@ function computeBm25fScores(
     if (docFreq <= 0) {
       continue;
     }
-    const idf = Math.log((n - docFreq + 0.5) / (docFreq + 0.5) + 1);
+    const idf = computeEffectiveIdf(token.key, snapshot.df, n);
     termIdfs.set(token.key, idf * token.weight);
     pseudoTf.clear();
 
@@ -799,17 +793,14 @@ function computeBm25fScores(
     );
 
     const termFactor = token.weight * idf;
+    const covMass = useIdfCoverage ? termFactor : token.weight;
     const isSubgram = token.key.startsWith("b:");
-    const canTriggerStandalone =
-      token.canTriggerStandalone &&
-      (!isSubgram ||
-        n < MIN_CORPUS_FOR_BIGRAM_DF_GATE ||
-        (docFreq / n <= MAX_STRONG_BIGRAM_DF_RATIO &&
-          (countHighDfBigramEndpoints(token.key, snapshot.df, n) === 0 ||
-            promotedFallbackBigrams.has(token.key))));
     for (const [docIdx, tfHat] of pseudoTf) {
-      if (canTriggerStandalone) {
-        strongDocIds.add(docIdx);
+      if (token.canTriggerStandalone) {
+        matchedCoreMass.set(
+          docIdx,
+          (matchedCoreMass.get(docIdx) ?? 0) + covMass,
+        );
       }
       if (isSubgram) {
         subgramDocIds.add(docIdx);
@@ -821,7 +812,101 @@ function computeBm25fScores(
     }
   }
 
+  if (totalCoreMass > SCORE_EPSILON) {
+    // Parameter-free Laplace 1-unit share: any document matching >= 1 average semantic
+    // unit (1 / U) always satisfies > 1 / (U + 1) across short entity queries and long
+    // natural-language sentences alike, while sub-unit glue grazes are rejected.
+    const requiredCoverage = 1 / (Math.max(1, unitCount) + 1);
+    const minInfoMass = n >= MIN_CORPUS_FOR_STATS ? MIN_LEXICAL_INFO_MASS : 0;
+    for (const [docIdx, matchedMass] of matchedCoreMass) {
+      if (
+        matchedMass > SCORE_EPSILON &&
+        matchedMass >= minInfoMass &&
+        matchedMass / totalCoreMass >= requiredCoverage
+      ) {
+        strongDocIds.add(docIdx);
+      }
+    }
+  }
+
   return { scores, strongDocIds, wordDocIds, subgramDocIds, termIdfs };
+}
+
+function computeMedianSorted(sorted: Float64Array): number {
+  const len = sorted.length;
+  const mid = len >> 1;
+  return len % 2 === 1
+    ? sorted[mid]!
+    : (sorted[mid - 1]! + sorted[mid]!) * 0.5;
+}
+
+interface RobustCosineStats {
+  readonly center: number;
+  readonly scale: number;
+  readonly mean: number;
+  readonly std: number;
+}
+
+/**
+ * Estimates background cosine location and spread using median + 1.4826 * MAD
+ * so multi-positive semantic clusters (10-30% of corpus) do not inflate `std`
+ * and mask themselves. Falls back to mean/std on degenerate quantized corpora
+ * where MAD collapses to 0.
+ */
+function computeRobustCosineStats(
+  values: readonly number[],
+): RobustCosineStats | null {
+  const n = values.length;
+  if (n === 0) {
+    return null;
+  }
+  let meanAcc = 0;
+  let m2Acc = 0;
+  for (let i = 0; i < n; i += 1) {
+    const v = values[i]!;
+    const delta = v - meanAcc;
+    meanAcc += delta / (i + 1);
+    m2Acc += delta * (v - meanAcc);
+  }
+  const std = Math.sqrt(Math.max(0, m2Acc / n));
+  const sorted = Float64Array.from(values);
+  sorted.sort();
+  const median = computeMedianSorted(sorted);
+  const absDevs = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) {
+    absDevs[i] = Math.abs(sorted[i]! - median);
+  }
+  absDevs.sort();
+  const madSigma = MAD_TO_SIGMA * computeMedianSorted(absDevs);
+  if (madSigma > SCORE_EPSILON) {
+    return { center: median, scale: madSigma, mean: meanAcc, std };
+  }
+  return { center: meanAcc, scale: std, mean: meanAcc, std };
+}
+
+/**
+ * Extreme-value Bonferroni Z-score floor (`sqrt(2 * ln N)`) controlling family-wise
+ * false positives across `N >= 15` background vectors, with a stricter margin for
+ * passive automatic dialogue recall (`rerank_only`).
+ */
+function computeAdaptiveVectorZScore(
+  scoredVectorCount: number,
+  lexicalMode: "hybrid" | "rerank_only",
+): number | null {
+  if (scoredVectorCount < MIN_CORPUS_FOR_STATS) {
+    return null;
+  }
+  const evZ = Math.sqrt(2 * Math.log(scoredVectorCount));
+  if (lexicalMode === "rerank_only") {
+    return Math.max(
+      DEFAULT_PASSIVE_VECTOR_ONLY_MIN_Z_SCORE,
+      Math.min(MAX_ADAPTIVE_PASSIVE_Z_SCORE, evZ + PASSIVE_Z_EXTRA_MARGIN),
+    );
+  }
+  return Math.max(
+    DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE,
+    Math.min(MAX_ADAPTIVE_ACTIVE_Z_SCORE, evZ),
+  );
 }
 
 function resolveDocVector(
@@ -928,7 +1013,7 @@ function fuseChannelCandidates(args: {
     const maxLex = args.bm25Top.length > 0 ? args.bm25Top[0]![1] : 0;
     const hasLex = maxLex > SCORE_EPSILON;
     const vecFloor =
-      args.scoredVectorCount >= MIN_CORPUS_FOR_VECTOR_STATS &&
+      args.scoredVectorCount >= MIN_CORPUS_FOR_STATS &&
       args.corpusCosineMean !== null
         ? args.corpusCosineMean
         : 0;
@@ -1168,10 +1253,6 @@ export function retrieveLorebooksBm25f(
     options.convexVectorAlpha ?? DEFAULT_CONVEX_VECTOR_ALPHA;
   const minVectorOnlyCosine =
     options.minVectorOnlyCosine ?? DEFAULT_ACTIVE_VECTOR_ONLY_MIN_COSINE;
-  const minVectorOnlyZScore =
-    options.minVectorOnlyZScore === undefined
-      ? DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE
-      : options.minVectorOnlyZScore;
   const lexicalMode = options.lexicalMode ?? "hybrid";
   const limit = Math.max(1, Math.floor(options.limit ?? 10));
   const poolSize = Math.max(
@@ -1201,7 +1282,7 @@ export function retrieveLorebooksBm25f(
     return !options.mutedIds?.has(entryId) && !options.excludeIds?.has(entryId);
   };
 
-  const { tokens: queryTokens, clauseTokenKeys } = tokenizeQueryWithClauses(
+  const { tokens: queryTokens, unitCount } = tokenizeQueryInternal(
     cleanQuery,
     includeCjkSubgrams,
   );
@@ -1211,13 +1292,11 @@ export function retrieveLorebooksBm25f(
     wordDocIds,
     subgramDocIds,
     termIdfs,
-  } = computeBm25fScores(snapshot, queryTokens, clauseTokenKeys, isEligible);
+  } = computeBm25fScores(snapshot, queryTokens, unitCount, isEligible);
 
-  const cosines = new Map<number, number>();
+  const rawCosinePairs: Array<readonly [number, number]> = [];
+  const allSims: number[] = [];
   let topCosine: number | null = null;
-  let scoredVectorCount = 0;
-  let cosineMeanAcc = 0;
-  let cosineM2Acc = 0;
   const qEmb = options.queryEmbedding;
   if (qEmb && qEmb.vector.length > 0) {
     for (let docIdx = 0; docIdx < snapshot.docCount; docIdx += 1) {
@@ -1240,38 +1319,41 @@ export function retrieveLorebooksBm25f(
       if (!Number.isFinite(sim)) {
         continue;
       }
-      scoredVectorCount += 1;
-      const delta = sim - cosineMeanAcc;
-      cosineMeanAcc += delta / scoredVectorCount;
-      cosineM2Acc += delta * (sim - cosineMeanAcc);
+      allSims.push(sim);
+      rawCosinePairs.push([docIdx, sim]);
       if (topCosine === null || sim > topCosine) {
         topCosine = sim;
       }
-      if (lexicalMode === "rerank_only" && sim < minVectorOnlyCosine) {
-        continue;
-      }
-      cosines.set(docIdx, sim);
     }
   }
 
-  const corpusCosineMean = scoredVectorCount > 0 ? cosineMeanAcc : null;
-  const corpusCosineStd =
-    scoredVectorCount > 0
-      ? Math.sqrt(Math.max(0, cosineM2Acc / scoredVectorCount))
-      : 0;
+  const scoredVectorCount = allSims.length;
+  const robustStats = computeRobustCosineStats(allSims);
+  const corpusCosineCenter = robustStats?.center ?? null;
+  const effectiveZ =
+    options.minVectorOnlyZScore !== undefined
+      ? options.minVectorOnlyZScore
+      : computeAdaptiveVectorZScore(scoredVectorCount, lexicalMode);
   const effectiveVectorOnlyMinCosine =
-    lexicalMode !== "rerank_only" &&
-    minVectorOnlyZScore !== null &&
-    Number.isFinite(minVectorOnlyZScore) &&
-    minVectorOnlyZScore > 0 &&
-    scoredVectorCount >= MIN_CORPUS_FOR_VECTOR_STATS &&
-    corpusCosineMean !== null &&
-    corpusCosineStd > SCORE_EPSILON
+    effectiveZ !== null &&
+    Number.isFinite(effectiveZ) &&
+    effectiveZ > 0 &&
+    scoredVectorCount >= MIN_CORPUS_FOR_STATS &&
+    robustStats !== null &&
+    robustStats.scale > SCORE_EPSILON
       ? Math.max(
           minVectorOnlyCosine,
-          corpusCosineMean + minVectorOnlyZScore * corpusCosineStd,
+          robustStats.center + effectiveZ * robustStats.scale,
         )
       : minVectorOnlyCosine;
+
+  const cosines = new Map<number, number>();
+  for (const [docIdx, sim] of rawCosinePairs) {
+    if (lexicalMode === "rerank_only" && sim < effectiveVectorOnlyMinCosine) {
+      continue;
+    }
+    cosines.set(docIdx, sim);
+  }
 
   if (lexicalMode === "rerank_only" && cosines.size === 0) {
     return {
@@ -1378,7 +1460,7 @@ export function retrieveLorebooksBm25f(
     vecTop: vecPool,
     bm25Scores,
     cosines,
-    corpusCosineMean,
+    corpusCosineMean: corpusCosineCenter,
     scoredVectorCount,
     candidateDocIds: activeDocIds,
     strategy,
@@ -1415,6 +1497,7 @@ export function retrieveLorebooksBm25f(
       entry: doc.entry,
       score: fusedScores.get(docIdx) ?? 0,
       bm25Score: bm25Scores.get(docIdx) ?? 0,
+      lexicalStrong: strongDocIds.has(docIdx),
       matchedWord: wordDocIds.has(docIdx),
       matchedSubgram: subgramDocIds.has(docIdx),
       cosine: cosines.get(docIdx) ?? null,

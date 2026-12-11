@@ -841,7 +841,16 @@ export function createArchivistTools(
             ...(hit.kwicSnippet ? { kwicSnippet: hit.kwicSnippet } : {}),
           });
         }
-        if (rerankSlot && expandedHits.length >= 2 && !signal?.aborted) {
+        const isSingleVectorOnlyHit =
+          expandedHits.length === 1 &&
+          hybrid.hits[0] !== undefined &&
+          hybrid.hits[0].lexicalStrong !== true &&
+          mustIncludeStatus !== "matched";
+        if (
+          rerankSlot &&
+          (expandedHits.length >= 2 || isSingleVectorOnlyHit) &&
+          !signal?.aborted
+        ) {
           const reranked = await rerankCandidates({
             query,
             candidates: expandedHits.map((item) => ({
@@ -856,6 +865,8 @@ export function createArchivistTools(
             })),
             topN: limit,
             slot: rerankSlot,
+            verifySingleCandidate: isSingleVectorOnlyHit,
+            ...(mustIncludeStatus === "matched" ? { relativeMinRatio: 0 } : {}),
             signal,
             fetchImpl,
             lookupFn,
