@@ -27,6 +27,7 @@ import {
   type UIEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -196,6 +197,8 @@ export function ChatStage({
 }: ChatStageProps) {
   const toast = useAppToast();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrubberHostRef = useRef<HTMLDivElement | null>(null);
+  const timelineColRef = useRef<HTMLDivElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const autoFollowRef = useRef(false);
   const programmaticScrollRef = useRef(false);
@@ -743,6 +746,42 @@ export function ChatStage({
     [scrollToBottom, scrubberTurns.length],
   );
 
+  const handleMeridianActiveChange = useCallback((active: boolean) => {
+    const host = scrubberHostRef.current;
+    if (host) {
+      host.dataset.meridianActive = active ? "true" : "false";
+    }
+  }, []);
+
+  // Keep the 28px TurnScrubber strip pixel-aligned over the timeline column's single meridian spine.
+  useLayoutEffect(() => {
+    const host = scrubberHostRef.current;
+    const col = timelineColRef.current;
+    if (!host || !col) {
+      return;
+    }
+    const syncMeridianLeft = () => {
+      const hRect = host.getBoundingClientRect();
+      const cRect = col.getBoundingClientRect();
+      if (hRect.width > 0 && cRect.width > 0) {
+        const offset = Math.max(0, Math.round(cRect.left - hRect.left));
+        host.style.setProperty("--oa-meridian-left", `${String(offset)}px`);
+      }
+    };
+    syncMeridianLeft();
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(syncMeridianLeft)
+        : null;
+    ro?.observe(host);
+    ro?.observe(col);
+    window.addEventListener("resize", syncMeridianLeft);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncMeridianLeft);
+    };
+  }, [sessionId]);
+
   const canSend = hasConnectedProvider && Boolean(character) && Boolean(sessionId);
   const sendDisabledReason = !hasConnectedProvider
     ? "请先在「模型连接」配置可用端点"
@@ -1162,7 +1201,10 @@ export function ChatStage({
 
       {/* Reading timeline scroll surface */}
       {/* Scrollable reading river with symmetric 24px top fade beneath header */}
-      <div className="oa-chat-scrubber-host relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        ref={scrubberHostRef}
+        className="oa-chat-scrubber-host relative flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
         {!isInitialLoading && !isError ? (
           <TurnScrubber
             key={sessionId ?? "none"}
@@ -1170,6 +1212,7 @@ export function ChatStage({
             scrollContainerRef={scrollRef}
             serverOffsetMs={serverOffsetMs}
             onJumpToTurn={handleJumpToScrubberTurn}
+            onMeridianActiveChange={handleMeridianActiveChange}
           />
         ) : null}
         <div
@@ -1187,10 +1230,20 @@ export function ChatStage({
           className="relative min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 sm:px-8"
         >
         <div
+          ref={timelineColRef}
           key={sessionId ?? "none"}
           data-testid="chat-timeline-column"
-          className="oa-optical-col oa-col oa-stage-enter"
+          className="oa-optical-col oa-col oa-stage-enter relative min-h-full"
         >
+          {!isInitialLoading &&
+          !isError &&
+          (ancestry.length > 0 || showOverlayRow) ? (
+            <div
+              aria-hidden="true"
+              data-testid="meridian-spine"
+              className="oa-meridian-spine pointer-events-none absolute top-[12px] bottom-[-40px] left-[13.5px] w-px bg-[var(--oa-axis)]"
+            />
+          ) : null}
           {isInitialLoading ? (
             <div className="space-y-6 py-4" aria-label="正在加载对话">
               <div className="space-y-2.5">
@@ -1289,14 +1342,10 @@ export function ChatStage({
                   className="relative grid grid-cols-[28px_minmax(0,1fr)] gap-x-4 pb-8"
                 >
                   <div
-                    className="relative flex justify-center pt-[3px]"
+                    className="oa-turn-meridian-node relative flex justify-center pt-[3px]"
                     aria-hidden="true"
                   >
-                    {ancestry.length > 0 ? (
-                      <span className="absolute top-[-32px] h-[36px] w-px bg-[var(--oa-axis)]" />
-                    ) : null}
-                    <span className="absolute top-[22px] bottom-[-8px] w-px bg-[var(--oa-axis)]" />
-                    <span className="relative z-[var(--oa-z-base)] mt-[6px] size-[6px] rounded-full bg-[var(--oa-ink-3)]" />
+                    <span className="relative z-[var(--oa-z-base)] mt-[6px] size-[6px] rounded-full bg-[var(--oa-ink-3)] ring-[3px] ring-[var(--oa-canvas)]" />
                   </div>
                   <div className="min-w-0 -mx-3 -my-2 rounded-[var(--oa-r-card)] bg-[var(--oa-user-turn)] px-4 py-3">
                     <div className="mb-1.5 flex items-center gap-2">
@@ -1329,18 +1378,11 @@ export function ChatStage({
                   className="relative grid grid-cols-[28px_minmax(0,1fr)] gap-x-4 pb-4"
                 >
                   <div
-                    className="relative flex justify-center pt-[3px]"
+                    className="oa-turn-meridian-node relative flex justify-center pt-[3px]"
                     aria-hidden="true"
                   >
-                    {(timelinePlan.overlayInsertIndex ?? 0) > 0 ||
-                    showOptimisticUser ? (
-                      <span className="absolute top-[-32px] h-[36px] w-px bg-[var(--oa-axis)]" />
-                    ) : null}
-                    {timelinePlan.hiddenFollowingCount > 0 ? (
-                      <span className="absolute top-[22px] bottom-[-8px] w-px bg-[var(--oa-axis)]" />
-                    ) : null}
                     <span
-                      className={`relative z-[var(--oa-z-base)] flex size-[18px] items-center justify-center bg-[var(--oa-canvas)] ${
+                      className={`relative z-[var(--oa-z-base)] flex size-[18px] items-center justify-center rounded-full bg-[var(--oa-canvas)] ${
                         streamEntry.status === "streaming"
                           ? "text-[var(--oa-cyan)]"
                           : "text-[var(--oa-gold)]"
@@ -1515,8 +1557,11 @@ export function ChatStage({
                   data-testid="swipe-collapsed-downstream"
                   className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-4 pb-6"
                 >
-                  <div className="relative flex justify-center" aria-hidden="true">
-                    <span className="mt-2 size-1.5 rounded-full bg-[var(--oa-axis)]" />
+                  <div
+                    className="oa-turn-meridian-node relative flex justify-center"
+                    aria-hidden="true"
+                  >
+                    <span className="mt-2 size-1.5 rounded-full bg-[var(--oa-axis)] ring-[3px] ring-[var(--oa-canvas)]" />
                   </div>
                   <p className="text-oa-meta text-[var(--oa-ink-3)]">
                     原后续 {String(timelinePlan.hiddenFollowingCount)}{" "}
@@ -1528,20 +1573,24 @@ export function ChatStage({
           )}
         </div>
       </div>
-
-        {/* Scroll-to-bottom pill: right gutter beside the reading column when wide, faded dock strip otherwise */}
-        {showScrollBottom ? (
-          <button
-            type="button"
-            data-testid="scroll-to-bottom-pill"
-            onClick={() => scrollToBottom(true)}
-            className="oa-scroll-pill-anchor oa-col-geom absolute z-[var(--oa-z-float)] inline-flex items-center gap-1.5 rounded-full border border-[var(--oa-line)] bg-[var(--oa-lift)] px-3 py-1 text-oa-meta whitespace-nowrap text-[var(--oa-ink-2)] shadow-[var(--oa-shadow-float)] transition-[border-color,color,transform] duration-[140ms] hover:border-[var(--oa-gold-line)] hover:text-[var(--oa-gold)] active:scale-[0.97]"
-          >
-            <ArrowDown className="size-3.5" aria-hidden="true" />
-            <span>{isStreaming ? "正在生成 · 回到底部" : "回到底部"}</span>
-          </button>
-        ) : null}
       </div>
+
+      {/* Floating scroll-to-bottom pill centered just above the composer dock */}
+      {showScrollBottom ? (
+        <div className="pointer-events-none relative z-[var(--oa-z-float)] h-0 px-4 sm:px-8">
+          <div className="oa-optical-col oa-col flex justify-center">
+            <button
+              type="button"
+              data-testid="scroll-to-bottom-pill"
+              onClick={() => scrollToBottom(true)}
+              className="pointer-events-auto -translate-y-9 inline-flex items-center gap-1.5 rounded-full border border-[var(--oa-line)] bg-[var(--oa-lift)] px-3.5 py-1 text-oa-meta text-[var(--oa-ink-1)] shadow-[var(--oa-shadow-float)] transition-[border-color,color,transform] duration-[140ms] hover:border-[var(--oa-gold-line)] hover:text-[var(--oa-gold)] active:scale-[0.97]"
+            >
+              <ArrowDown className="size-3.5" aria-hidden="true" />
+              <span>{isStreaming ? "正在生成 · 回到底部" : "回到底部"}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Bottom elevated composer dock */}
       <ComposerDock

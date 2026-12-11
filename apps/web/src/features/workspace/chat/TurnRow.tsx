@@ -616,27 +616,23 @@ export const TurnRow = memo(function TurnRow({
         isFlashing ? "oa-turn-flash" : ""
       }`}
     >
-      {/* M1 · Left meridian spine & cardinal reticle */}
-      <div className="relative flex justify-center pt-[3px]" aria-hidden="true">
-        {!isFirst ? (
-          <span className="absolute top-[-32px] h-[36px] w-px bg-[var(--oa-axis)]" />
-        ) : null}
-        {!isLast ? (
-          <span className="absolute top-[22px] bottom-[-8px] w-px bg-[var(--oa-axis)]" />
-        ) : null}
-
+      {/* M1 · Left meridian node (continuous spine is rendered on timeline column) */}
+      <div
+        className="oa-turn-meridian-node relative flex justify-center pt-[3px]"
+        aria-hidden="true"
+      >
         {isActiveLeaf ? (
           <span
             data-testid="active-leaf-reticle"
-            className="relative z-[var(--oa-z-base)] flex size-[18px] items-center justify-center bg-[var(--oa-canvas)] text-[var(--oa-gold)]"
+            className="relative z-[var(--oa-z-base)] flex size-[18px] items-center justify-center rounded-full bg-[var(--oa-canvas)] text-[var(--oa-gold)]"
           >
             <MeridianReticle className="size-[18px]" />
           </span>
         ) : node.starred ? (
-          <span className="relative z-[var(--oa-z-base)] mt-[5px] size-[7px] rounded-full bg-[var(--oa-gold)]" />
+          <span className="relative z-[var(--oa-z-base)] mt-[5px] size-[7px] rounded-full bg-[var(--oa-gold)] ring-[3px] ring-[var(--oa-canvas)]" />
         ) : (
           <span
-            className={`relative z-[var(--oa-z-base)] mt-[6px] size-[6px] rounded-full ${
+            className={`relative z-[var(--oa-z-base)] mt-[6px] size-[6px] rounded-full ring-[3px] ring-[var(--oa-canvas)] ${
               isUser ? "bg-[var(--oa-ink-3)]" : "bg-[var(--oa-ink-4)]"
             }`}
           />

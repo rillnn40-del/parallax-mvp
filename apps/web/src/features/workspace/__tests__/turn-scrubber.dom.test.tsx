@@ -375,32 +375,40 @@ describe("TurnScrubber DOM integration inside ChatStage", () => {
     });
   });
 
-  it("rests quietly and reveals the tick ruler while the reading column scrolls", () => {
-    vi.useFakeTimers();
-    try {
-      const ancestry = [
-        makeNode("g0", "assistant", "开场一"),
-        makeNode("u1", "user", "玩家一"),
-        makeNode("a1", "assistant", "角色一"),
-        makeNode("u2", "user", "玩家二"),
-        makeNode("a2", "assistant", "角色二"),
-        makeNode("u3", "user", "玩家三"),
-        makeNode("a3", "assistant", "角色三"),
-      ];
-      renderChatStageWithAncestry(ancestry);
+  it("renders a full-height meridian spine, morphs in-place on hover/focus, and forwards wheel scrolling", () => {
+    const ancestry = [
+      makeNode("g0", "assistant", "开场一"),
+      makeNode("u1", "user", "玩家一"),
+      makeNode("a1", "assistant", "角色一"),
+      makeNode("u2", "user", "玩家二"),
+      makeNode("a2", "assistant", "角色二"),
+      makeNode("u3", "user", "玩家三"),
+      makeNode("a3", "assistant", "角色三"),
+    ];
+    renderChatStageWithAncestry(ancestry);
 
-      const scrubber = screen.getByTestId("turn-scrubber");
-      expect(scrubber.className).toContain("oa-col-geom");
-      expect(scrubber.dataset.revealed).toBeUndefined();
+    expect(screen.getByTestId("meridian-spine")).toBeTruthy();
 
-      fireEvent.scroll(screen.getByTestId("chat-scroll-container"));
-      expect(scrubber.dataset.revealed).toBe("true");
+    const scrubber = screen.getByTestId("turn-scrubber");
+    const host = scrubber.parentElement;
+    expect(scrubber.getAttribute("data-expanded")).toBe("false");
+    expect(screen.getByTestId("meridian-horizon-top")).toBeTruthy();
 
-      vi.advanceTimersByTime(1300);
-      expect(scrubber.dataset.revealed).toBe("false");
-    } finally {
-      vi.useRealTimers();
-    }
+    // Hovering a turn dot activates meridian jump mode in-place and hides prose nodes via host dataset
+    fireEvent.mouseEnter(screen.getByTestId("turn-scrubber-dot-2"));
+    expect(scrubber.getAttribute("data-expanded")).toBe("true");
+    expect(host?.dataset.meridianActive).toBe("true");
+
+    // Wheel scrolling over the 28px meridian strip forwards directly to the chat scroll container
+    const scrollEl = screen.getByTestId("chat-scroll-container");
+    scrollEl.scrollTop = 100;
+    fireEvent.wheel(scrubber, { deltaY: 60 });
+    expect(scrollEl.scrollTop).toBe(160);
+
+    // Leaving the meridian strip returns cleanly to resting prose mode
+    fireEvent.mouseLeave(scrubber);
+    expect(scrubber.getAttribute("data-expanded")).toBe("false");
+    expect(host?.dataset.meridianActive).toBe("false");
   });
 
   it("supports pointer scrubbing across the track and commits a single jump on release", () => {

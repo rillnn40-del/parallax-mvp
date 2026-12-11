@@ -425,73 +425,33 @@
   background: linear-gradient(to bottom, transparent, var(--oa-rail));
 }
 
-/* Step U6 · Left-margin astronomical tick ruler & reading-column-relative gutter chrome */
+/* Step U6 · Unified full-height meridian spine & hover-morphing turn scrubber */
 .oa-chat-scrubber-host {
-  container-type: inline-size;
-  container-name: chat-stage;
+  --oa-meridian-left: 32px;
 }
 
-/* Mirrors `.oa-optical-col` geometry inside the 32px-padded chat scroll surface so
-   gutter chrome tracks the reading column instead of the rail edge. */
-.oa-col-geom {
-  --_w: calc(100cqw - 64px);
-  --_free: calc(var(--_w) - min(var(--_w), 980px));
-  --_col-left: calc(
-    32px + var(--_free) * 0.5 - min(var(--oa-rail-half), var(--_free) * 0.36)
-  );
-}
-
-.oa-turn-scrubber {
-  display: none;
-  left: calc(var(--_col-left) - 60px);
-  opacity: 0.3;
-  transition-property: opacity;
-  transition-duration: var(--motion-duration-base);
+.oa-meridian-spine {
+  transition-property: background-color;
+  transition-duration: var(--motion-duration-fast);
   transition-timing-function: var(--motion-ease-default);
 }
 
-.oa-turn-scrubber:hover,
-.oa-turn-scrubber:focus-within,
-.oa-turn-scrubber[data-revealed="true"],
-.oa-turn-scrubber[data-scrubbing="true"] {
-  opacity: 1;
+.oa-turn-meridian-node {
+  transition-property: opacity;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: var(--motion-ease-default);
 }
 
-@container chat-stage (min-width: 1320px) {
-  .oa-turn-scrubber {
-    display: flex;
-  }
+.oa-turn-scrubber {
+  left: var(--oa-meridian-left);
 }
 
-.oa-shell[data-rail-collapsed="true"] .oa-turn-scrubber {
-  display: none;
+.oa-chat-scrubber-host[data-meridian-active="true"] .oa-turn-meridian-node {
+  opacity: 0;
 }
 
-@container chat-stage (min-width: 1140px) {
-  .oa-shell[data-rail-collapsed="true"] .oa-turn-scrubber {
-    display: flex;
-  }
-}
-
-/* Scroll-to-bottom pill: rests in the right gutter beside the reading column when wide,
-   otherwise tucks into the faded strip right above the composer dock. */
-.oa-scroll-pill-anchor {
-  right: 32px;
-  bottom: 4px;
-}
-
-@container chat-stage (min-width: 1240px) {
-  .oa-scroll-pill-anchor {
-    right: auto;
-    left: calc(var(--_col-left) + 980px + 16px);
-  }
-}
-
-@container chat-stage (min-width: 1240px) and (max-width: 1359px) {
-  .oa-shell[data-rail-collapsed="true"] .oa-scroll-pill-anchor {
-    right: 32px;
-    left: auto;
-  }
+.oa-chat-scrubber-host[data-meridian-active="true"] .oa-meridian-spine {
+  background-color: var(--oa-tick);
 }
 
 /* ==========================================================================
