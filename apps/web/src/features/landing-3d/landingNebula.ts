@@ -49,9 +49,9 @@ const RING_SPECS: readonly {
   readonly size: number;
   readonly palette: readonly KeplerTint[];
 }[] = [
-  // Hero A — luminous ice-sapphire inner ring (clears the singularity accretion disk)
+  // Hero A — luminous ice-sapphire inner ring (clears the full-scale singularity disk)
   {
-    radius: 2.28,
+    radius: 2.55,
     width: 0.11,
     inclination: 0.3,
     node: 0.2,
@@ -64,7 +64,7 @@ const RING_SPECS: readonly {
   },
   // The single violet accent — twilight indigo-violet arc
   {
-    radius: 2.9,
+    radius: 3.12,
     width: 0.14,
     inclination: -0.44,
     node: 1.4,
@@ -77,7 +77,7 @@ const RING_SPECS: readonly {
   },
   // Hero B — burnished stellar gold primary worldline ring
   {
-    radius: 3.7,
+    radius: 3.8,
     width: 0.13,
     inclination: 0.66,
     node: 2.6,
@@ -145,8 +145,8 @@ const RING_SPECS: readonly {
 const NUCLEUS_LAYER: KeplerLayer = {
   count: 12_000,
   radiusMin: 0.06,
-  radiusMax: 1.15,
-  radialBias: 2.1,
+  radiusMax: 1.5,
+  radialBias: 2.35,
   inclination: 0,
   inclinationSpread: Math.PI / 2,
   nodeAngle: 0,
@@ -172,7 +172,7 @@ const NUCLEUS_LAYER: KeplerLayer = {
 
 const DISK_LAYER: KeplerLayer = {
   count: 32_000,
-  radiusMin: 1.9,
+  radiusMin: 2.18,
   radiusMax: 6.9,
   radialBias: 0.85,
   inclination: 0.06,
