@@ -1,6 +1,10 @@
 # Parallax
 
-面向**长对话与超大世界书**场景的本地优先互动角色扮演（RP）工作台。基于树形分支消息历史、SillyTavern 兼容资产、统一多字段混合检索与按需查档工具，以及带认知隔离防火墙的分支记忆，在保持 Prefix Caching 命中的前提下兼顾叙事连贯性与设定召回精度。
+[![CI](https://github.com/rillnn40-del/parallax-mvp/actions/workflows/ci.yml/badge.svg)](https://github.com/rillnn40-del/parallax-mvp/actions/workflows/ci.yml)
+![Node.js >= 22.19](https://img.shields.io/badge/node-%3E%3D22.19-339933?logo=node.js&logoColor=white)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+
+面向**长篇分支叙事与超大世界书**场景的本地优先互动角色扮演（RP）工作台。以“树形分支消息历史 + 知情人认知隔离记忆 + 大世界书分层按需查档”为核心，兼容 SillyTavern 资产，在保住 KV Prefix Caching 命中的前提下兼顾长局叙事连贯性与设定召回精度。
 
 ## 设计取向（Why Parallax）
 
@@ -21,9 +25,10 @@
   - 无损导入导出 SillyTavern V1/V2/V3 角色卡（PNG / JSON）与世界书 JSON，支持用户人设（Persona）与带版本乐观锁（`412`）的 Prompt 预设块编排。
   - 完整保留 `constant`、主次关键词、正则（`re2js`）、`sticky`、一跳递归与 `at_depth` 插入规则。
 - **面向超大世界书的混合检索与按需查档**
-  - **统一单核检索引擎**：多字段 Okapi BM25F（`title / aliases / summary / content`，Node 22 原生 ICU 中文分词 + 几何平均端点有效 IDF + 拉普拉斯 `1/(U+1)` 查询覆盖度门控 + 英文短语对）+ 零拷贝 `Float32Array` 精确余弦 + 中位数/MAD 稳健极值尾部门控（主/被动双模式自适应）+ 下界锚定连续 RSF 融合 + 完整正文 SHA-256 快照缓存。
-  - **高可控工具契约与缓存治理**：`search_archive` 支持必含词交集过滤 `mustInclude`（自动与相关性求交、空集软回退）与 IDF 滑动窗口 KWIC 片段；`read_entry` 支持短码（`L01..L##`）解析与超长词条 `charOffset` 分段续读；历史工具正文按 4 轮固定块边界批量折叠以保住长对话前缀 KV 缓存。
-  - **可选 Cross-Encoder 重排与拒答降噪**：绑定兼容 `/v1/rerank` 的模型槽位后，自动对一阶段 Top-40 候选（及纯向量单条枢纽候选）做二次精排，并执行保守底线拒答与强命中相对分差尾噪裁剪；超时或上游异常时整批 Fail-Open 退回混合排序。
+  - **统一单核检索引擎**：多字段 Okapi BM25F（`title / aliases / summary / content`，校准正文长度归一化 `b = 0.50`，Node 22 原生 ICU 中文分词 + 单字-多字接缝词面准入 + 联合双字有效 IDF + 拉普拉斯 `1/(U+1)` 查询覆盖度门控 + 英文短语对）+ 零拷贝 `Float32Array` 精确余弦 + 中位数/MAD 稳健极值尾部门控（主/被动双模式自适应）+ 下界锚定连续 RSF 融合 + 完整正文 SHA-256 快照缓存。
+  - **上下文正文向量索引与增量刷新**：离线索引将「标题 / 别名 / 摘要 + 正文前 1,200 字」联合编码为语义向量，并基于输入文本指纹增量复用，常规重建时自动刷新过期向量而无需重复消耗摘要模型。
+  - **高可控工具契约与缓存治理**：`search_archive` 支持必含词交集过滤 `mustInclude`（自动与相关性求交、空集软回退）与有界几何衰减 IDF-KWIC 片段；`read_entry` 支持短码（`L01..L##`）解析与超长词条 `charOffset` 分段续读；历史工具正文按 4 轮固定块边界批量折叠以保住长对话前缀 KV 缓存。
+  - **可选 Cross-Encoder 重排与拒答降噪**：绑定兼容 `/v1/rerank` 的模型槽位后，自动对一阶段 Top-40 候选（及纯向量单条枢纽候选）构造双段上下文文档（上限 `650` 字，前置设定概览 + 去重深层 KWIC 片段）做二次精排，并执行保守底线拒答与强命中相对分差尾噪裁剪；超时或上游异常时整批 Fail-Open 退回混合排序。
   - **短查询按需兜底**：非富化主动查档遇到 `<= 4` 字短查询时，先零网络跑本地 BM25F，词面 0 命中时自动放行一次远程向量检索。
 - **分支级认知隔离记忆与图联想**
   - 追加式祖先链记忆，支持 `fact` / `belief` / `lie` 认知类型、`holders` 可见性隔离与分支内 `supersedes` 覆写。
@@ -121,16 +126,23 @@ pnpm --filter @parallax/server start
 
 > 小体量或低压缩比（`<= 12,000` 估算 tokens 且原文/目录比 `< 2.5×`）且模式为 `auto` 的世界书会在会话开始时自动锁定为静态前缀，避免无意义的工具往返。
 
-## 验证命令
+## 验证命令与持续集成（CI）
+
+本地跨平台（Linux / Windows / macOS）完整验证：
 
 ```bash
 pnpm typecheck
 pnpm lint
 pnpm test
 pnpm build
+pnpm check:build
 ```
 
-在 Windows PowerShell 5.1 下可直接执行完整验证脚本（包含 3D 分包隔离校验）：
+其中 `pnpm check:build` 会执行 3D 源码边界与首屏零 Three.js 分包校验，并在临时数据目录启动内嵌生产服务，实测 `/api/healthz` 与 `/app` 严格 CSP 响应。
+
+GitHub Actions 工作流（[.github/workflows/ci.yml](./.github/workflows/ci.yml)）在每次推送 `main` 或发起 PR 时，会自动在 **`ubuntu-latest`（Linux）** 与 **`windows-latest`（Windows）** 双平台并行跑通完整前后端编译、原生 SQLite 绑定测试与内嵌生产服务冒烟检查。
+
+在 Windows PowerShell 5.1 下也可直接执行一键本地验证脚本：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "scripts/verify.ps1"

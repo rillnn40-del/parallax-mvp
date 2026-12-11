@@ -14,6 +14,7 @@
     "typecheck": "pnpm -r typecheck",
     "lint": "oxlint --deny-warnings apps packages",
     "test": "vitest run",
+    "check:build": "node scripts/check-build.mjs",
     "verify": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1"
   },
   "devDependencies": {
