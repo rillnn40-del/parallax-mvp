@@ -775,4 +775,121 @@ describe("migration 0011 — unified SQLite lorebook enriched index", () => {
       embedding_blob: null,
     });
   });
+
+  it("embeds contextual body text alongside summary and refreshes legacy summary-only vectors on normal rebuild while reusing summaries", async () => {
+    const db = openDatabase(":memory:");
+    openDbs.push(db);
+    runMigrations(db);
+
+    const book = createLorebook(db, makeBookInput("星港人物志"));
+    const bodyText =
+      "基本信息：性别男，身高188cm。\n" +
+      "外貌：生有黑白相间长发与异色瞳，身后拖着一条修长白色龙尾。\n" +
+      `${"议会纪要与星港航务条款。".repeat(120)}`;
+    const entry = createLorebookEntry(
+      db,
+      book.id,
+      makeEntryInput("白曜", ["次席"], bodyText),
+    );
+    const embedSlot: ResolvedSlotProvider = {
+      provider: makeFakeProvider("prov_embed", "embed-4d"),
+      modelId: "embed-4d",
+    };
+
+    // 1. Seed a legacy summary-only row (same contentHash + same embeddingModel, old search_text without body).
+    const enrichedHash = computeEnrichedContentHash(book.name, {
+      name: entry.name,
+      keys: entry.keys,
+      secondaryKeys: entry.secondaryKeys,
+      content: entry.content,
+    });
+    const rawHash = computeRawContentHash(
+      buildLoreEntryEmbeddingText({
+        bookName: book.name,
+        entryName: entry.name,
+        keys: entry.keys,
+        content: entry.content,
+        boundCharName: null,
+      }),
+    );
+    const legacySearchText = "白曜\n别名: 白曜 / 次席\n特征: 星港议会次席，擅推演布局。";
+    const legacyBlob = float32ToBuffer(new Float32Array([0.1, 0.1, 0.1, 0.1]));
+    db.prepare(
+      `INSERT INTO lorebook_entry_embeddings (
+         entry_id, lorebook_id, content_hash, embedding_source,
+         embedding_model, embedding_dim, embedding_blob,
+         enriched_content_hash, enriched_title, aliases_json,
+         summary, search_text, index_model, enriched_updated_at_ms, updated_at_ms
+       ) VALUES (?, ?, ?, 'enriched', 'embed-4d', 4, ?, ?, ?, ?, ?, ?, 'heuristic-v1', 1000, 1000)`,
+    ).run(
+      entry.id,
+      book.id,
+      rawHash,
+      legacyBlob,
+      enrichedHash,
+      "白曜",
+      JSON.stringify(["次席"]),
+      "星港议会次席，擅推演布局。",
+      legacySearchText,
+    );
+
+    // 2. If embedding HTTP fails transiently during normal rebuild, legacy search_text stays stale so next rebuild retries.
+    const failedRes = await enrichLorebookIndexInDb({
+      db,
+      lorebookId: book.id,
+      textProvider: null,
+      embeddingProvider: embedSlot,
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async () => new Response("upstream error", { status: 503 }),
+    });
+    expect(failedRes.reused).toBe(1);
+    expect(failedRes.enriched).toBe(0);
+    expect(failedRes.embedded).toBe(0);
+
+    // 3. Normal rebuild (force=false) reuses existing summary (0 LLM work) yet refreshes stale vector with contextual body!
+    const sentInputs: string[] = [];
+    const upgradedRes = await enrichLorebookIndexInDb({
+      db,
+      lorebookId: book.id,
+      textProvider: null,
+      embeddingProvider: embedSlot,
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async (_url, init) => {
+        const parsed = JSON.parse(String(init?.body)) as { input: string[] };
+        sentInputs.push(...parsed.input);
+        return makeEmbeddingResponse([[0.2, 0.4, 0.6, 0.8]], "embed-4d");
+      },
+    });
+    expect(upgradedRes.reused).toBe(1);
+    expect(upgradedRes.enriched).toBe(0);
+    expect(upgradedRes.embedded).toBe(1);
+    expect(sentInputs).toHaveLength(1);
+    expect(sentInputs[0]).toContain("星港议会次席，擅推演布局。");
+    expect(sentInputs[0]).toContain("黑白相间长发");
+    expect(sentInputs[0]).toContain("白色龙尾");
+    expect(Array.from(sentInputs[0]!).length).toBeLessThanOrEqual(1_450);
+
+    const afterUpgrade = loadEnrichedLoreIndexFromDb(db, [book.id], {
+      includeEmbeddings: true,
+    });
+    expect(afterUpgrade.entries[entry.id]?.summary).toBe("星港议会次席，擅推演布局。");
+    expect(afterUpgrade.entries[entry.id]?.embedding?.vector[3]).toBeCloseTo(0.8, 5);
+
+    // 4. Subsequent normal rebuild is 100% idempotent (0 embedding HTTP calls).
+    let secondCalls = 0;
+    const warmRes = await enrichLorebookIndexInDb({
+      db,
+      lorebookId: book.id,
+      textProvider: null,
+      embeddingProvider: embedSlot,
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async () => {
+        secondCalls += 1;
+        return makeEmbeddingResponse([[1, 0, 0, 0]], "embed-4d");
+      },
+    });
+    expect(warmRes.reused).toBe(1);
+    expect(warmRes.embedded).toBe(0);
+    expect(secondCalls).toBe(0);
+  });
 });

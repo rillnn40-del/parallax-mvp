@@ -52,6 +52,8 @@ const MIN_LEXICAL_INFO_MASS = 0.1;
 const MUST_INCLUDE_KWIC_BOOST = 2.0;
 const KWIC_BOUNDARY_SLACK = 12;
 const MAX_KWIC_OUTPUT_CHARS = 158;
+const MAX_KWIC_MATCHES_PER_TERM = 48;
+const KWIC_SINGLE_REPEAT_BONUS = 0.05;
 const MAX_CACHED_SNAPSHOTS = 8;
 const SCORE_EPSILON = 1e-9;
 
@@ -75,6 +77,12 @@ export interface Bm25fQueryToken {
   readonly weight: number;
   /** False for single CJK chars carved out of a multi-char clause (tie-break/refinement only). */
   readonly canTriggerStandalone: boolean;
+  /**
+   * False for alternate morphological seams (an orphan single CJK char adjoining a multi-char
+   * dictionary word, e.g. `龙|尾巴 -> b:龙尾`), which credit `matchedCoreMass` without
+   * double-counting the adjoining dictionary word in `totalCoreMass`.
+   */
+  readonly countsInCoverageDenom?: boolean;
 }
 
 export interface RetrieveLorebooksBm25fOptions {
@@ -179,10 +187,11 @@ function smoothedIdf(docCount: number, docFreq: number): number {
 }
 
 /**
- * Computes effective term IDF, smoothly bounding CJK `b:` bigrams by the geometric
- * mean of their two standalone single-char endpoint IDFs (`sqrt(IDF(w:c0) * IDF(w:c1))`).
- * This eliminates bigram sparsity inflation for glue-particle adjacencies (e.g. "的剑", "的了")
- * across all document lengths without hard binary DF cutoffs or stopword lists.
+ * Computes effective term IDF, smoothly bounding CJK `b:` bigrams by twice the geometric
+ * mean of their two standalone single-char endpoint IDFs (`2 * sqrt(IDF(w:c0) * IDF(w:c1))`),
+ * the exact AM-GM lower bound on independent 2-char joint self-information (`IDF(c0) + IDF(c1)`).
+ * This crushes glue-particle adjacencies (e.g. "的剑", "的了") where one endpoint IDF -> 0
+ * while preserving real content compounds (e.g. "龙尾", "黛玉") above their single-char IDFs.
  */
 function computeEffectiveIdf(
   key: string,
@@ -199,7 +208,7 @@ function computeEffectiveIdf(
   }
   const leftIdf = smoothedIdf(docCount, df.get(`w:${chars[0]!}`) ?? 0);
   const rightIdf = smoothedIdf(docCount, df.get(`w:${chars[1]!}`) ?? 0);
-  return Math.min(raw, Math.sqrt(leftIdf * rightIdf));
+  return Math.min(raw, 2 * Math.sqrt(leftIdf * rightIdf));
 }
 
 function addDocumentFieldTokens(
@@ -269,16 +278,25 @@ function tokenizeQueryInternal(
   if (norm.length === 0) {
     return { tokens: [], unitCount: 0 };
   }
-  const weights = new Map<string, { weight: number; strong: boolean }>();
-  const setMaxWeight = (key: string, weight: number, strong: boolean): void => {
+  const weights = new Map<
+    string,
+    { weight: number; strong: boolean; inDenom: boolean }
+  >();
+  const setMaxWeight = (
+    key: string,
+    weight: number,
+    strong: boolean,
+    inDenom = strong,
+  ): void => {
     const prev = weights.get(key);
     if (prev === undefined) {
-      weights.set(key, { weight, strong });
+      weights.set(key, { weight, strong, inDenom });
       return;
     }
     weights.set(key, {
       weight: Math.max(prev.weight, weight),
       strong: prev.strong || strong,
+      inDenom: prev.inDenom || inDenom,
     });
   };
 
@@ -350,11 +368,22 @@ function tokenizeQueryInternal(
               COVERED_CJK_BIGRAM_BUDGET / (leftSpan.segLen - 1),
               true,
             );
-          } else if (leftSpan || rightSpan) {
-            // Any bigram crossing into/out of a known multi-char dictionary word is refinement only.
+          } else if (leftSpan && rightSpan) {
+            // True seam between two known multi-char dictionary words (e.g. 魔法|学院 -> 法学):
+            // both sides already emit strong word tokens, so the seam bigram is refinement only.
             setMaxWeight(
               `b:${chars[i]!}${chars[i + 1]!}`,
               CROSS_WORD_CJK_BIGRAM_WEIGHT,
+              false,
+            );
+          } else if (leftSpan || rightSpan) {
+            // Orphaned single CJK char adjoining a multi-char word (e.g. 龙|尾巴 -> 龙尾):
+            // credit `matchedCoreMass` as an alternate morphological split without inflating
+            // `totalCoreMass` or `unitCount` (the adjoining dictionary word is already counted).
+            setMaxWeight(
+              `b:${chars[i]!}${chars[i + 1]!}`,
+              CJK_BIGRAM_WEIGHT,
+              true,
               false,
             );
           } else {
@@ -400,6 +429,7 @@ function tokenizeQueryInternal(
       key,
       weight: info.weight,
       canTriggerStandalone: info.strong,
+      ...(info.strong && !info.inDenom ? { countsInCoverageDenom: false } : {}),
     })),
     unitCount,
   };
@@ -739,7 +769,7 @@ function computeBm25fScores(
   const useIdfCoverage = n >= MIN_CORPUS_FOR_STATS;
   let totalCoreMass = 0;
   for (const token of queryTokens) {
-    if (token.canTriggerStandalone) {
+    if (token.canTriggerStandalone && token.countsInCoverageDenom !== false) {
       totalCoreMass += useIdfCoverage
         ? token.weight * computeEffectiveIdf(token.key, snapshot.df, n)
         : token.weight;
@@ -1154,7 +1184,7 @@ export function buildKwicSnippet(
   for (const [surface, weight] of surfaceWeights) {
     let from = 0;
     let countForTerm = 0;
-    while (from < normJoined.length && countForTerm < 12) {
+    while (from < normJoined.length && countForTerm < MAX_KWIC_MATCHES_PER_TERM) {
       const idx = normJoined.indexOf(surface, from);
       if (idx < 0) {
         break;
@@ -1171,18 +1201,25 @@ export function buildKwicSnippet(
 
   let bestScore = -1;
   let bestCenter = matches[0]!.pos;
-  const seenInWindow = new Set<string>();
+  const seenCounts = new Map<string, number>();
   for (let i = 0; i < matches.length; i += 1) {
     const startPos = matches[i]!.pos;
     const limitPos = startPos + windowChars;
-    seenInWindow.clear();
+    seenCounts.clear();
     let score = 0;
     let lastPos = startPos;
     for (let j = i; j < matches.length && matches[j]!.pos < limitPos; j += 1) {
       const item = matches[j]!;
       lastPos = item.pos;
-      score += seenInWindow.has(item.surface) ? item.weight * 0.15 : item.weight;
-      seenInWindow.add(item.surface);
+      const seen = seenCounts.get(item.surface) ?? 0;
+      if (seen === 0) {
+        score += item.weight;
+      } else {
+        // Bounded geometric decay (sum < 2 * 0.05 = 0.10 * weight) so dense single-term
+        // clusters still outrank sparse mentions without ever overriding distinct-term coverage.
+        score += item.weight * (KWIC_SINGLE_REPEAT_BONUS / 2 ** (seen - 1));
+      }
+      seenCounts.set(item.surface, seen + 1);
     }
     if (score > bestScore) {
       bestScore = score;
@@ -1565,7 +1602,7 @@ function scorePlainQueryPass(args: {
   const useIdfCoverage = n >= MIN_CORPUS_FOR_STATS;
   let totalCoreMass = 0;
   for (const token of tokens) {
-    if (token.canTriggerStandalone) {
+    if (token.canTriggerStandalone && token.countsInCoverageDenom !== false) {
       totalCoreMass += useIdfCoverage
         ? token.weight * computeEffectiveIdf(token.key, args.df, n)
         : token.weight;

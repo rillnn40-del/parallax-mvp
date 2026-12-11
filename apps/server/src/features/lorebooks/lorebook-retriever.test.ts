@@ -1380,4 +1380,113 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(activePos.hits.map((h) => h.entry.id)).toEqual(["gn_18"]);
   });
+
+  it("caps KWIC per-surface repeat bonus so multi-term coverage beats single-term spam while preserving dense late-body single-term clusters", () => {
+    const body = [
+      "外貌：生有黑白长发与一对黑色龙角，左侧头发垂落肩前。",
+      "日常记事：".repeat(30),
+      "1062年旧案：老真龙病重，现真龙入宫，老真龙退位，现真龙即位，老真龙驾崩，真龙敕令封卷。",
+      `${"港务轮班记录提及龙舟一次。".repeat(16)}`,
+      "终局伏笔：古碑刻有双龙印与白龙纹，二龙相争终结于北海。",
+    ].join("\n");
+
+    // 1. Multi-term query: covering both `头发` (lower IDF) and `龙` (higher IDF) must beat
+    // repeating `龙` 6 times in the 1062 historical paragraph.
+    const appearanceKwic = buildKwicSnippet(
+      body,
+      new Map([
+        ["w:龙", 2.0],
+        ["w:头发", 0.5],
+      ]),
+    );
+    expect(appearanceKwic).toContain("黑白长发");
+    expect(appearanceKwic).not.toContain("1062年旧案");
+
+    // 2. Historical query: still lands cleanly on the 1062 historical paragraph.
+    const historyKwic = buildKwicSnippet(
+      body,
+      new Map([
+        ["w:龙", 2.0],
+        ["w:1062", 3.5],
+      ]),
+    );
+    expect(historyKwic).toContain("1062年旧案");
+
+    // 3. Single-term query on a dense cluster appearing after >12 earlier mentions:
+    // still picks the dense late-body cluster (two+ occurrences beat one isolated mention).
+    const lateDenseBody = [
+      "开头提及星锚一次。",
+      ...Array.from({ length: 15 }, (_, i) => `第${String(i + 1)}段航行日志：${"海面平静无事记录。".repeat(12)}仅略提星锚。`),
+      "尾声关键：星锚共振启动，主星锚与副星锚同时锁定深海坐标。",
+    ].join("\n");
+    const lateSingleKwic = buildKwicSnippet(
+      lateDenseBody,
+      new Map([["w:星锚", 2.4]]),
+    );
+    expect(lateSingleKwic).toContain("主星锚与副星锚");
+  });
+
+  it("admits orphan-single-char CJK seams (e.g. 龙|尾巴 -> 龙尾) as strong while rejecting multi-word seams (魔法|学院 -> 法学) and glue-char seams (的|尾巴)", () => {
+    const fillerEntries: LorebookEntryDto[] = Array.from({ length: 30 }, (_, i) =>
+      makeEntry({
+        id: `seam_bg_${String(i).padStart(2, "0")}`,
+        name: `常驻角色${String(i)}`,
+        content: `这是第${String(i)}位港务人员，留着普通短发，身穿制服，他的尾巴或者腰带垂在身后，平日负责港口巡逻。`,
+      }),
+    );
+    const book = makeBook([
+      ...fillerEntries,
+      makeEntry({
+        id: "seam_dragon_tail",
+        name: "白曜",
+        content: "性别：男，身高188cm，留着黑色与白色相间长发，生有一条修长的白色龙尾。",
+      }),
+      makeEntry({
+        id: "seam_glue_only",
+        name: "杂役档案",
+        content: "他在旧仓库的尾端放置了木箱与绳索，未配备任何饰品。",
+      }),
+      makeEntry({
+        id: "seam_law_only",
+        name: "帝国法学典籍",
+        content: "本书系统论述近代法学原则与条约解释，与任何奇幻法术或校舍无关。",
+      }),
+    ]);
+
+    // 1. Standalone "龙尾巴" (ICU: 龙 | 尾巴): must recall the "龙尾" entry via orphan-char seam `b:龙尾`.
+    const dragonTailAlone = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "龙尾巴",
+      queryEmbedding: null,
+      limit: 40,
+    });
+    expect(dragonTailAlone.hits.map((h) => h.entry.id)).toContain("seam_dragon_tail");
+
+    // 2. Multi-clause appearance query with contiguous "龙尾巴": must NOT drop "龙尾" entry from lexical pool.
+    const dragonTailMulti = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "黑白 头发 龙尾巴 男性 高挑",
+      queryEmbedding: null,
+      limit: 40,
+    });
+    expect(dragonTailMulti.hits.map((h) => h.entry.id)).toContain("seam_dragon_tail");
+
+    // 3. Glue-char seam "的尾巴" (ICU: 的 | 尾巴): must NOT recall an entry that only contains "的尾".
+    const glueSeam = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "的尾巴",
+      queryEmbedding: null,
+      limit: 40,
+    });
+    expect(glueSeam.hits.map((h) => h.entry.id)).not.toContain("seam_glue_only");
+
+    // 4. Multi-word seam "魔法学院" (ICU: 魔法 | 学院 -> seam "法学"): must NOT recall "法学" entry.
+    const multiWordSeam = retrieveLorebooksBm25f({
+      books: [book],
+      queryText: "魔法学院",
+      queryEmbedding: null,
+      limit: 10,
+    });
+    expect(multiWordSeam.hits.map((h) => h.entry.id)).not.toContain("seam_law_only");
+  });
 });

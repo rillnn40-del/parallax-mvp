@@ -31,6 +31,7 @@ import { truncateCodePoints } from "./search.ts";
 
 export const DEFAULT_CATALOG_MAX_ENTRIES = 150;
 export const DEFAULT_ENRICHED_MIN_COSINE = 0.42;
+export const ENRICHED_EMBEDDING_BODY_MAX_CHARS = 1_200;
 const MAX_ALIASES = 10;
 const MAX_SUMMARY_CHARS = 60;
 const MAX_BODY_CHARS_FOR_ENRICH = 2_400;
@@ -153,11 +154,29 @@ function normalizeStringList(items: readonly string[]): string[] {
   return out;
 }
 
-function buildRewrittenSearchText(args: {
+function formatBodyForEnrichedEmbedding(
+  rawContent: string,
+  charName?: string,
+): string {
+  const trimmed = rawContent.trim();
+  const cleanChar = charName?.trim() ?? "";
+  if (cleanChar.length === 0 || trimmed.length === 0) {
+    return trimmed;
+  }
+  return trimmed.replace(/\{\{char\}\}/giu, cleanChar);
+}
+
+/**
+ * Builds the contextual document text embedded for enriched lorebook entries:
+ * title + deduplicated aliases/keys + LLM summary + leading entry body excerpt,
+ * so traits/details omitted by the short summary remain visible to dense retrieval.
+ */
+export function buildRewrittenSearchText(args: {
   readonly title: string;
   readonly aliases: readonly string[];
   readonly keys: readonly string[];
   readonly summary: string;
+  readonly body?: string;
 }): string {
   const allNames = normalizeStringList([
     args.title,
@@ -168,8 +187,15 @@ function buildRewrittenSearchText(args: {
   if (allNames.length > 0) {
     parts.push(`别名: ${allNames.join(" / ")}`);
   }
-  if (args.summary.trim().length > 0) {
-    parts.push(`特征: ${args.summary.trim()}`);
+  const cleanSummary = args.summary.trim();
+  if (cleanSummary.length > 0) {
+    parts.push(`特征: ${cleanSummary}`);
+  }
+  const collapsedBody = (args.body ?? "").replace(/\s+/gu, " ").trim();
+  if (collapsedBody.length > 0 && collapsedBody !== cleanSummary) {
+    parts.push(
+      `正文: ${truncateCodePoints(collapsedBody, ENRICHED_EMBEDDING_BODY_MAX_CHARS)}`,
+    );
   }
   return parts.filter((p) => p.length > 0).join("\n");
 }
@@ -273,6 +299,7 @@ export async function buildEnrichedLorebookIndex(
         aliases,
         keys: entry.keys,
         summary,
+        body: formatBodyForEnrichedEmbedding(entry.content, options.charName),
       });
       nextEntries[entry.id] = {
         entryId: entry.id,
@@ -349,6 +376,7 @@ export async function buildEnrichedLorebookIndex(
       aliases,
       keys: entry.keys,
       summary: cleanSummary,
+      body: formatBodyForEnrichedEmbedding(entry.content, options.charName),
     });
     nextEntries[entry.id] = {
       entryId: entry.id,
@@ -381,21 +409,33 @@ export async function buildEnrichedLorebookIndex(
   let embedded = 0;
 
   if (embeddingSlot !== null && embeddingModel && !options.signal?.aborted) {
-    const needEmbed: EnrichedLoreEntryRecord[] = [];
+    const needEmbed: Array<{
+      readonly rec: EnrichedLoreEntryRecord;
+      readonly nextSearchText: string;
+    }> = [];
     for (const entry of targets) {
       const rec = nextEntries[entry.id];
       if (!rec) {
         continue;
       }
+      const expectedSearchText = buildRewrittenSearchText({
+        title: rec.title,
+        aliases: rec.aliases,
+        keys: entry.keys,
+        summary: rec.summary,
+        body: formatBodyForEnrichedEmbedding(entry.content, options.charName),
+      });
+      const embeddingTextMatches = rec.searchText === expectedSearchText;
       if (
         !options.force &&
+        embeddingTextMatches &&
         rec.embedding &&
         rec.embedding.model === embeddingModel &&
         rec.embedding.vector.length === rec.embedding.dim
       ) {
         continue;
       }
-      needEmbed.push(rec);
+      needEmbed.push({ rec, nextSearchText: expectedSearchText });
     }
 
     if (needEmbed.length > 0) {
@@ -409,7 +449,7 @@ export async function buildEnrichedLorebookIndex(
       }
       const batch = needEmbed.slice(i, i + batchSize);
       const res = await requestEmbeddingsBatch(
-        batch.map((item) => item.searchText),
+        batch.map((item) => item.nextSearchText),
         embeddingSlot,
         {
           fetchImpl: deps.fetchImpl,
@@ -427,13 +467,14 @@ export async function buildEnrichedLorebookIndex(
       }
       i += batch.length;
       for (let j = 0; j < batch.length; j += 1) {
-        const rec = batch[j]!;
+        const { rec, nextSearchText } = batch[j]!;
         const vec = res.results[j];
         if (!vec) {
           continue;
         }
         nextEntries[rec.entryId] = {
           ...rec,
+          searchText: nextSearchText,
           embedding: {
             model: vec.model,
             dim: vec.dim,
