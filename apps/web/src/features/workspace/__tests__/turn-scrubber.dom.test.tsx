@@ -11,9 +11,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatStage } from "../chat/ChatStage.tsx";
 import {
   LIVE_STREAM_ANCHOR_ID,
-  MAX_VISIBLE_SCRUBBER_DOTS,
+  MAX_VISIBLE_SCRUBBER_SLOTS,
   buildScrubberTurns,
-  computeScrubberWindow,
+  selectSpacedScrubberIndices,
 } from "../chat/TurnScrubber.tsx";
 import { ActionTooltipProvider } from "../shared/ActionTooltip.tsx";
 import { AppToastProvider } from "../shared/AppToastProvider.tsx";
@@ -267,26 +267,20 @@ describe("TurnScrubber pure grouping & sliding window", () => {
     expect(liveSwipe[0]?.isStreaming).toBe(true);
   });
 
-  it("keeps sliding window centered at MAX_VISIBLE_SCRUBBER_DOTS for 100+ turn sessions", () => {
-    expect(computeScrubberWindow(12, 5)).toEqual({
-      start: 0,
-      end: 12,
-      hasMoreAbove: false,
-      hasMoreBelow: false,
-    });
+  it("caps visible waypoints to MAX_VISIBLE_SCRUBBER_SLOTS and pins opening + latest turns across 100+ turns", () => {
+    expect(selectSpacedScrubberIndices(6, 3)).toEqual([0, 1, 2, 3, 4, 5]);
 
-    const mid = computeScrubberWindow(80, 40);
-    expect(mid.end - mid.start).toBe(MAX_VISIBLE_SCRUBBER_DOTS);
-    expect(mid.hasMoreAbove).toBe(true);
-    expect(mid.hasMoreBelow).toBe(true);
-    expect(mid.start).toBeLessThan(40);
-    expect(mid.end).toBeGreaterThan(40);
+    const mid = selectSpacedScrubberIndices(80, 40);
+    expect(mid.length).toBe(MAX_VISIBLE_SCRUBBER_SLOTS);
+    expect(mid[0]).toBe(0);
+    expect(mid[mid.length - 1]).toBe(79);
+    expect(mid).toContain(40);
 
-    const tail = computeScrubberWindow(80, 79);
-    expect(tail.end).toBe(80);
-    expect(tail.start).toBe(80 - MAX_VISIBLE_SCRUBBER_DOTS);
-    expect(tail.hasMoreAbove).toBe(true);
-    expect(tail.hasMoreBelow).toBe(false);
+    const tail = selectSpacedScrubberIndices(80, 79);
+    expect(tail.length).toBe(MAX_VISIBLE_SCRUBBER_SLOTS);
+    expect(tail[0]).toBe(0);
+    expect(tail[tail.length - 1]).toBe(79);
+    expect(tail[tail.length - 2]).toBe(78);
   });
 });
 

@@ -134,6 +134,122 @@ export function MeridianReticle({
   );
 }
 
+export type MeridianWaypointKind =
+  | "active"
+  | "starred"
+  | "marked"
+  | "streaming"
+  | "plain";
+
+/**
+ * Astronomical waypoint glyphs sharing `MeridianReticle`'s hairline craft
+ * (1.1–1.2px strokes over a clean canvas cutout so the vertical meridian breaks cleanly).
+ */
+export function MeridianWaypoint({
+  kind,
+  emphasized = false,
+  className = "size-[16px]",
+}: {
+  readonly kind: MeridianWaypointKind;
+  readonly emphasized?: boolean;
+  readonly className?: string;
+}) {
+  if (kind === "active") {
+    return <MeridianReticle className={className} />;
+  }
+  if (kind === "starred") {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        className={className}
+        aria-hidden="true"
+      >
+        <path
+          d="M8 1.6L9.8 6.2L14.4 8L9.8 9.8L8 14.4L6.2 9.8L1.6 8L6.2 6.2Z"
+          stroke="currentColor"
+          strokeWidth="1.15"
+          strokeLinejoin="round"
+          fill="var(--oa-canvas)"
+        />
+        <circle cx="8" cy="8" r={emphasized ? 1.8 : 1.4} fill="currentColor" />
+      </svg>
+    );
+  }
+  if (kind === "streaming") {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        className={className}
+        aria-hidden="true"
+      >
+        <circle
+          cx="8"
+          cy="8"
+          r="5.4"
+          stroke="currentColor"
+          strokeWidth="1.1"
+          strokeDasharray="2.6 2.2"
+          strokeLinecap="round"
+          fill="var(--oa-canvas)"
+        />
+        <circle
+          cx="8"
+          cy="8"
+          r="2.2"
+          fill="currentColor"
+          className="oa-pulse-dot"
+        />
+      </svg>
+    );
+  }
+  if (kind === "marked") {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        className={className}
+        aria-hidden="true"
+      >
+        <circle
+          cx="8"
+          cy="8"
+          r="5"
+          stroke="currentColor"
+          strokeWidth="1.1"
+          fill="var(--oa-canvas)"
+        />
+        <circle cx="8" cy="8" r={emphasized ? 2.1 : 1.7} fill="currentColor" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <circle
+        cx="8"
+        cy="8"
+        r="4.2"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        fill="var(--oa-canvas)"
+      />
+      <circle
+        cx="8"
+        cy="8"
+        r={emphasized ? 1.7 : 1.1}
+        fill="currentColor"
+        opacity={emphasized ? 1 : 0.45}
+      />
+    </svg>
+  );
+}
+
 export interface OrbitalGaugeProps {
   /** Normalized scalar in [0, 1], or null for inactive / classic mode. */
   readonly value: number | null;
