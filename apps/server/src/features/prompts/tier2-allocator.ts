@@ -40,6 +40,8 @@ export interface MemoryBlockRecord {
   readonly epistemicType?: EpistemicType;
   readonly tokens: number;
   readonly originalIndex: number;
+  /** Optional chronological sort key along `ancestryNodeIds` (`-1` for persistent baseline). */
+  readonly narrativeOrder?: number;
   included: boolean;
   readonly truncated: boolean;
   reason: string | null;

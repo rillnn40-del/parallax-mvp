@@ -1518,3 +1518,219 @@ export function retrieveLorebooksBm25f(
     queryTermIdfs: termIdfs,
   };
 }
+
+export interface PlainBm25Document {
+  readonly id: string;
+  readonly text: string;
+}
+
+export interface PlainBm25Hit {
+  readonly id: string;
+  readonly score: number;
+  readonly lexicalStrong: boolean;
+  readonly matchedPrimary: boolean;
+}
+
+const PLAIN_BM25_B = 0.65;
+const PLAIN_BM25_CONTEXT_WEIGHT = 0.25;
+
+function scorePlainQueryPass(args: {
+  readonly docCount: number;
+  readonly docLens: readonly number[];
+  readonly avgLen: number;
+  readonly df: ReadonlyMap<string, number>;
+  readonly postings: ReadonlyMap<string, number[]>;
+  readonly queryText: string;
+  readonly includeCjkSubgrams: boolean;
+}): {
+  readonly scores: Map<number, number>;
+  readonly strongDocIds: Set<number>;
+} {
+  const scores = new Map<number, number>();
+  const strongDocIds = new Set<number>();
+  const cleanQuery = args.queryText.trim();
+  if (args.docCount === 0 || cleanQuery.length === 0) {
+    return { scores, strongDocIds };
+  }
+
+  const { tokens, unitCount } = tokenizeQueryInternal(
+    cleanQuery,
+    args.includeCjkSubgrams,
+  );
+  if (tokens.length === 0) {
+    return { scores, strongDocIds };
+  }
+
+  const n = args.docCount;
+  const useIdfCoverage = n >= MIN_CORPUS_FOR_STATS;
+  let totalCoreMass = 0;
+  for (const token of tokens) {
+    if (token.canTriggerStandalone) {
+      totalCoreMass += useIdfCoverage
+        ? token.weight * computeEffectiveIdf(token.key, args.df, n)
+        : token.weight;
+    }
+  }
+
+  const pseudoTf = new Map<number, number>();
+  const matchedCoreMass = new Map<number, number>();
+  const alwaysEligible = (): boolean => true;
+
+  for (const token of tokens) {
+    const docFreq = args.df.get(token.key) ?? 0;
+    if (docFreq <= 0) {
+      continue;
+    }
+    const idf = computeEffectiveIdf(token.key, args.df, n);
+    pseudoTf.clear();
+    accumulateWeightedFieldTf(
+      args.postings.get(token.key),
+      1.0,
+      PLAIN_BM25_B,
+      args.avgLen,
+      (idx) => args.docLens[idx] ?? 0,
+      alwaysEligible,
+      pseudoTf,
+    );
+
+    const termFactor = token.weight * idf;
+    const covMass = useIdfCoverage ? termFactor : token.weight;
+    for (const [docIdx, tfHat] of pseudoTf) {
+      if (token.canTriggerStandalone) {
+        matchedCoreMass.set(
+          docIdx,
+          (matchedCoreMass.get(docIdx) ?? 0) + covMass,
+        );
+      }
+      const saturated = (tfHat * (BM25F_K1 + 1)) / (tfHat + BM25F_K1);
+      scores.set(docIdx, (scores.get(docIdx) ?? 0) + termFactor * saturated);
+    }
+  }
+
+  if (totalCoreMass > SCORE_EPSILON) {
+    const requiredCoverage = 1 / (Math.max(1, unitCount) + 1);
+    const minInfoMass = n >= MIN_CORPUS_FOR_STATS ? MIN_LEXICAL_INFO_MASS : 0;
+    for (const [docIdx, matchedMass] of matchedCoreMass) {
+      if (
+        matchedMass > SCORE_EPSILON &&
+        matchedMass >= minInfoMass &&
+        matchedMass / totalCoreMass >= requiredCoverage
+      ) {
+        strongDocIds.add(docIdx);
+      }
+    }
+  }
+
+  return { scores, strongDocIds };
+}
+
+/**
+ * Single-field Okapi BM25 scorer reusing the exact ICU `zh-CN` tokenizer, balanced
+ * CJK subgrams, geometric-mean endpoint effective IDF, and Laplace `1/(U+1)` coverage
+ * core from `retrieveLorebooksBm25f`. Supports user-first primary + optional trailing
+ * context text so memory retrieval handles 2-char CJK entities and rare nouns cleanly
+ * without maintaining a second lexical scoring engine.
+ */
+export function scorePlainDocumentsBm25(args: {
+  readonly docs: readonly PlainBm25Document[];
+  readonly queryText: string;
+  readonly contextQueryText?: string;
+  readonly includeCjkSubgrams?: boolean;
+}): readonly PlainBm25Hit[] {
+  const includeCjkSubgrams =
+    args.includeCjkSubgrams ?? DEFAULT_INCLUDE_CJK_SUBGRAMS;
+  const primaryQuery = args.queryText.trim();
+  const contextQuery = args.contextQueryText?.trim() ?? "";
+  if (
+    args.docs.length === 0 ||
+    (primaryQuery.length === 0 && contextQuery.length === 0)
+  ) {
+    return [];
+  }
+
+  const docIds: string[] = [];
+  const docLens: number[] = [];
+  const df = new Map<string, number>();
+  const postings = new Map<string, number[]>();
+  const tfBuf = new Map<string, number>();
+  const seenDocTerms = new Set<string>();
+  let totalLen = 0;
+
+  for (const doc of args.docs) {
+    const text = doc.text.trim();
+    if (text.length === 0) {
+      continue;
+    }
+    const docIdx = docIds.length;
+    docIds.push(doc.id);
+    tfBuf.clear();
+    seenDocTerms.clear();
+    const len = addDocumentFieldTokens(text, includeCjkSubgrams, tfBuf);
+    appendFieldPostings(docIdx, tfBuf, postings, seenDocTerms);
+    for (const term of seenDocTerms) {
+      df.set(term, (df.get(term) ?? 0) + 1);
+    }
+    docLens.push(len);
+    totalLen += len;
+  }
+
+  const docCount = docIds.length;
+  if (docCount === 0) {
+    return [];
+  }
+  const avgLen = totalLen / docCount;
+
+  const primary = scorePlainQueryPass({
+    docCount,
+    docLens,
+    avgLen,
+    df,
+    postings,
+    queryText: primaryQuery,
+    includeCjkSubgrams,
+  });
+  const context =
+    contextQuery.length > 0
+      ? scorePlainQueryPass({
+          docCount,
+          docLens,
+          avgLen,
+          df,
+          postings,
+          queryText: contextQuery,
+          includeCjkSubgrams,
+        })
+      : { scores: new Map<number, number>(), strongDocIds: new Set<number>() };
+
+  const hits: PlainBm25Hit[] = [];
+  for (let docIdx = 0; docIdx < docCount; docIdx += 1) {
+    const pStrong = primary.strongDocIds.has(docIdx);
+    const cStrong = context.strongDocIds.has(docIdx);
+    if (!pStrong && !cStrong) {
+      continue;
+    }
+    const pScore = pStrong ? (primary.scores.get(docIdx) ?? 0) : 0;
+    const cScore = cStrong ? (context.scores.get(docIdx) ?? 0) : 0;
+    const combined = pScore + cScore * PLAIN_BM25_CONTEXT_WEIGHT;
+    if (combined <= SCORE_EPSILON) {
+      continue;
+    }
+    hits.push({
+      id: docIds[docIdx]!,
+      score: combined,
+      lexicalStrong: true,
+      matchedPrimary: pStrong,
+    });
+  }
+
+  hits.sort((a, b) => {
+    if (a.matchedPrimary !== b.matchedPrimary) {
+      return a.matchedPrimary ? -1 : 1;
+    }
+    if (Math.abs(b.score - a.score) > SCORE_EPSILON) {
+      return b.score - a.score;
+    }
+    return compareCodePoints(a.id, b.id);
+  });
+  return hits;
+}

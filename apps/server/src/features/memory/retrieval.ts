@@ -9,6 +9,7 @@ import {
 import * as v from "valibot";
 import type { SqliteDb } from "../../db/database.ts";
 import { AppError } from "../../lib/errors.ts";
+import { scorePlainDocumentsBm25 } from "../lorebooks/bm25f-retriever.ts";
 import { stripThinkTags } from "../runtime/think-splitter.ts";
 import { getSessionSummary, resolveAncestry } from "../sessions/service.ts";
 import {
@@ -19,8 +20,11 @@ import {
   requestEmbedding,
 } from "./embeddings.ts";
 import {
+  deriveSafeSparseSemanticEdges,
   isMemoryVisibleToActor,
+  querySafeAssociativeEdges,
   querySupersededMemoryIds,
+  runEpistemicPpr,
 } from "./epistemic-ppr.ts";
 import { projectMemoriesTo3d } from "./projection-3d.ts";
 import {
@@ -71,13 +75,22 @@ export type MemoryMatchSource =
   | "vec"
   | "cosine"
   | "fts"
+  | "bm25"
   | "keyword"
+  | "ppr"
   | "salience";
+
+export type MemoryTimelineStage = "长期设定" | "早期" | "较早" | "近期";
 
 export interface RetrievedMemoryEntry {
   readonly memory: MemoryItemDto;
   readonly score: number;
   readonly matchedBy: readonly MemoryMatchSource[];
+  /** 0-based position along `ancestryNodeIds`, or `null` for global / carryover / unanchored memories. */
+  readonly narrativeTurnIndex?: number | null;
+  readonly narrativeTotalNodes?: number;
+  /** Relative narrative stage label derived from `ancestryNodeIds` (present when `ancestryNodeIds.length >= 6`). */
+  readonly timelineStage?: MemoryTimelineStage;
 }
 
 export interface RetrieveMemoriesResult {
@@ -89,7 +102,8 @@ export interface RetrieveMemoriesResult {
 
 const MAX_GRAPH_NODES = 300;
 const RETRIEVAL_IN_BATCH_SIZE = 400;
-const RRF_K = 60;
+const QUERY_RRF_K = 16;
+const SALIENCE_RRF_K = 60;
 const MIN_USER_TRIGRAM_QUOTA = 12;
 const MAX_PRIMARY_FTS_TERMS = 18;
 const MAX_SECONDARY_FTS_TERMS = 6;
@@ -535,35 +549,6 @@ export function extractKeywordTokens(text: string): Set<string> {
   return tokens;
 }
 
-function computeKeywordOverlapScore(
-  queryTokens: ReadonlySet<string>,
-  queryNormalized: string,
-  content: string,
-): number {
-  if (queryNormalized.length === 0) {
-    return 0;
-  }
-  const contentLower = content.normalize("NFKC").toLowerCase();
-  let score = 0;
-  if (queryNormalized.length >= 2 && contentLower.includes(queryNormalized)) {
-    score += 2.0;
-  }
-  if (queryTokens.size > 0) {
-    const contentTokens = extractKeywordTokens(contentLower);
-    let hits = 0;
-    for (const token of queryTokens) {
-      if (contentTokens.has(token)) {
-        hits += 1;
-      }
-    }
-    if (hits > 0) {
-      score +=
-        hits / Math.sqrt(queryTokens.size * Math.max(1, contentTokens.size));
-    }
-  }
-  return score;
-}
-
 function computeL2Distance(a: Float32Array, b: Float32Array): number {
   const len = Math.min(a.length, b.length);
   let sumSq = 0;
@@ -597,6 +582,55 @@ function populateCosineRanks(
   for (let i = 0; i < scoredCosine.length; i += 1) {
     cosineRanks.set(scoredCosine[i]!.id, i);
   }
+}
+
+const MIN_ANCESTRY_NODES_FOR_TIMELINE_STAGE = 6;
+
+function resolveTimelineMeta(
+  row: MemoryRow,
+  ancestryIndexById: ReadonlyMap<string, number>,
+  ancestryLength: number,
+): {
+  readonly narrativeTurnIndex: number | null;
+  readonly narrativeProgress: number | null;
+  readonly timelineStage: MemoryTimelineStage | undefined;
+} {
+  const showStage = ancestryLength >= MIN_ANCESTRY_NODES_FOR_TIMELINE_STAGE;
+  if (
+    row.is_global === 1 ||
+    row.is_loop_carryover === 1 ||
+    row.source_node_id === null
+  ) {
+    return {
+      narrativeTurnIndex: null,
+      narrativeProgress: null,
+      timelineStage: showStage ? "长期设定" : undefined,
+    };
+  }
+  const idx = ancestryIndexById.get(row.source_node_id) ?? null;
+  if (idx === null) {
+    return {
+      narrativeTurnIndex: null,
+      narrativeProgress: null,
+      timelineStage: showStage ? "长期设定" : undefined,
+    };
+  }
+  const progress = ancestryLength > 1 ? idx / (ancestryLength - 1) : 1;
+  let timelineStage: MemoryTimelineStage | undefined;
+  if (showStage) {
+    if (progress < 0.35) {
+      timelineStage = "早期";
+    } else if (progress < 0.72) {
+      timelineStage = "较早";
+    } else {
+      timelineStage = "近期";
+    }
+  }
+  return {
+    narrativeTurnIndex: idx,
+    narrativeProgress: progress,
+    timelineStage,
+  };
 }
 
 export async function retrieveAncestryMemories(
@@ -935,36 +969,23 @@ export async function retrieveAncestryMemories(
     }
   }
 
-  // Keyword overlap fallback (essential for < 3 char CJK/English queries and user-first weighting)
-  const keywordRanks = new Map<string, number>();
+  // Unified continuous-IDF BM25 + CJK subgram lexical channel (shared with lorebook retriever)
+  const bm25Ranks = new Map<string, number>();
+  const bm25Scores = new Map<string, number>();
+  let maxBm25Score = 0;
   if (trimmedPrimary.length > 0 || trimmedContext.length > 0) {
-    const primaryLower = trimmedPrimary.normalize("NFKC").toLowerCase();
-    const primaryTokens =
-      primaryLower.length > 0 ? extractKeywordTokens(primaryLower) : null;
-    const contextLower = trimmedContext.normalize("NFKC").toLowerCase();
-    const contextTokens =
-      contextLower.length > 0 ? extractKeywordTokens(contextLower) : null;
-    const keywordScores: Array<{ id: string; score: number }> = [];
-    for (const row of candidates) {
-      const primaryScore =
-        primaryTokens !== null
-          ? computeKeywordOverlapScore(primaryTokens, primaryLower, row.content)
-          : 0;
-      const contextScore =
-        contextTokens !== null
-          ? computeKeywordOverlapScore(contextTokens, contextLower, row.content)
-          : 0;
-      const combined =
-        contextTokens !== null
-          ? primaryScore * 3.0 + contextScore * 0.5
-          : primaryScore;
-      if (combined > 0) {
-        keywordScores.push({ id: row.id, score: combined });
+    const bm25Hits = scorePlainDocumentsBm25({
+      docs: candidates.map((row) => ({ id: row.id, text: row.content })),
+      queryText: trimmedPrimary,
+      contextQueryText: trimmedContext || undefined,
+    });
+    for (let i = 0; i < bm25Hits.length; i += 1) {
+      const hit = bm25Hits[i]!;
+      bm25Ranks.set(hit.id, i);
+      bm25Scores.set(hit.id, hit.score);
+      if (hit.score > maxBm25Score) {
+        maxBm25Score = hit.score;
       }
-    }
-    keywordScores.sort((a, b) => b.score - a.score);
-    for (let i = 0; i < keywordScores.length; i += 1) {
-      keywordRanks.set(keywordScores[i]!.id, i);
     }
   }
 
@@ -988,31 +1009,39 @@ export async function retrieveAncestryMemories(
 
     const vRank = vecRanks.get(row.id);
     if (vRank !== undefined) {
-      queryScore += 1.2 / (RRF_K + vRank + 1);
+      queryScore += 1.2 / (QUERY_RRF_K + vRank + 1);
       matchedBy.push("vec");
     } else {
       const cRank = cosineRanks.get(row.id);
       if (cRank !== undefined) {
-        queryScore += 1.0 / (RRF_K + cRank + 1);
+        queryScore += 1.0 / (QUERY_RRF_K + cRank + 1);
         matchedBy.push("cosine");
       }
     }
 
+    const bRank = bm25Ranks.get(row.id);
+    if (bRank !== undefined) {
+      const bScore = bm25Scores.get(row.id) ?? 0;
+      const normBm25 = maxBm25Score > 1e-9 ? bScore / maxBm25Score : 1;
+      queryScore +=
+        1.35 / (QUERY_RRF_K + bRank + 1) +
+        (0.75 * normBm25) / (QUERY_RRF_K + 1);
+      matchedBy.push("bm25");
+    }
+
     const fRank = ftsRanks.get(row.id);
     if (fRank !== undefined) {
-      queryScore += 1.25 / (RRF_K + fRank + 1);
+      // Avoid double-dipping lexical RRF when unified BM25 already scored the doc;
+      // preserve `fts` trace attribution and use FTS5 trigram as lightweight fallback otherwise.
+      if (bRank === undefined) {
+        queryScore += 0.35 / (QUERY_RRF_K + fRank + 1);
+      }
       matchedBy.push("fts");
     }
 
-    const kRank = keywordRanks.get(row.id);
-    if (kRank !== undefined) {
-      queryScore += 0.9 / (RRF_K + kRank + 1);
-      matchedBy.push("keyword");
-    }
-
     const sRank = salienceRanks.get(row.id) ?? candidates.length;
-    const salienceWeight = 0.35 + 0.45 * clampUnit(row.salience, 0.6);
-    const rrfScore = queryScore + salienceWeight / (RRF_K + sRank + 1);
+    const salienceWeight = 0.14 + 0.18 * clampUnit(row.salience, 0.6);
+    const rrfScore = queryScore + salienceWeight / (SALIENCE_RRF_K + sRank + 1);
     matchedBy.push("salience");
 
     return {
@@ -1023,11 +1052,71 @@ export async function retrieveAncestryMemories(
     };
   });
 
-  const ranked: RetrievedMemoryEntry[] = scoredEntries.map((entry) => ({
-    memory: entry.memory,
-    score: entry.rrfScore,
-    matchedBy: entry.matchedBy,
-  }));
+  // Fail-closed branch-scoped damped Epistemic PPR over `candidates` (already filtered
+  // by ancestry, `supersedes`, and `forActorFirewall`). Only query-matched rows seed PPR.
+  const pprSeedScores = new Map<string, number>();
+  for (const entry of scoredEntries) {
+    if (entry.queryScore > 0) {
+      pprSeedScores.set(entry.memory.id, entry.queryScore);
+    }
+  }
+  const pprRanks = new Map<string, number>();
+  if (pprSeedScores.size > 0 && candidates.length >= 2) {
+    const safeCandidateIds = new Set(candidateMap.keys());
+    const explicitEdges = querySafeAssociativeEdges(
+      deps.db,
+      options.sessionId,
+      safeCandidateIds,
+      ancestryIds,
+    );
+    const sparseSemanticEdges = deriveSafeSparseSemanticEdges(
+      candidates.map((row) => ({
+        id: row.id,
+        embedding: bufferToFloat32(row.embedding_blob),
+      })),
+      explicitEdges,
+    );
+    const ppr = runEpistemicPpr({
+      safeCandidateIds,
+      seedScores: pprSeedScores,
+      edges: [...explicitEdges, ...sparseSemanticEdges],
+    });
+    for (let i = 0; i < ppr.rankedNodeIds.length; i += 1) {
+      pprRanks.set(ppr.rankedNodeIds[i]!, i);
+    }
+  }
+
+  const ancestryIndexById = new Map<string, number>(
+    ancestryIds.map((id, idx) => [id, idx]),
+  );
+
+  const ranked: RetrievedMemoryEntry[] = scoredEntries.map((entry) => {
+    const row = candidateMap.get(entry.memory.id)!;
+    const timeline = resolveTimelineMeta(
+      row,
+      ancestryIndexById,
+      ancestryIds.length,
+    );
+    const pprRank = pprRanks.get(entry.memory.id);
+    const pprBoost =
+      pprRank !== undefined ? 0.9 / (QUERY_RRF_K + pprRank + 1) : 0;
+    const hasQueryOrGraphSignal = entry.queryScore > 0 || pprRank !== undefined;
+    const recencyBoost =
+      hasQueryOrGraphSignal && timeline.narrativeProgress !== null
+        ? (0.14 * timeline.narrativeProgress) / (QUERY_RRF_K + 1)
+        : 0;
+    return {
+      memory: entry.memory,
+      score: entry.rrfScore + pprBoost + recencyBoost,
+      matchedBy:
+        pprRank !== undefined ? [...entry.matchedBy, "ppr"] : entry.matchedBy,
+      narrativeTurnIndex: timeline.narrativeTurnIndex,
+      narrativeTotalNodes: ancestryIds.length,
+      ...(timeline.timelineStage !== undefined
+        ? { timelineStage: timeline.timelineStage }
+        : {}),
+    };
+  });
 
   ranked.sort((a, b) => {
     if (b.score !== a.score) {

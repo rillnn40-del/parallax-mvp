@@ -7,6 +7,7 @@ import {
   type MacroExpander,
   SEPARATOR_OVERHEAD_TOKENS,
 } from "./compiler-core-tail.ts";
+import type { MemoryTimelineStage } from "../memory/retrieval.ts";
 import {
   type LoreBlockRecord,
   MEMORY_CATEGORY_LABELS,
@@ -40,6 +41,8 @@ export interface InjectedMemorySnippet {
   readonly content: string;
   readonly salience: number;
   readonly epistemicType?: EpistemicType;
+  readonly timelineStage?: MemoryTimelineStage;
+  readonly narrativeOrder?: number;
 }
 
 export interface KnowledgeTier2Allocation {
@@ -67,7 +70,7 @@ const EPISTEMIC_GROUP_LABELS: Readonly<Record<EpistemicType, string>> = {
 export function formatEpistemicMemoriesBlock(
   blocks: readonly MemoryBlockRecord[],
 ): string {
-  const grouped: Record<EpistemicType, string[]> = {
+  const grouped: Record<EpistemicType, MemoryBlockRecord[]> = {
     fact: [],
     belief: [],
     lie: [],
@@ -78,7 +81,7 @@ export function formatEpistemicMemoriesBlock(
       continue;
     }
     const bucket = block.epistemicType ?? "fact";
-    grouped[bucket].push(block.content);
+    grouped[bucket].push(block);
     count += 1;
   }
   if (count === 0) {
@@ -86,9 +89,22 @@ export function formatEpistemicMemoriesBlock(
   }
   const parts: string[] = [EPISTEMIC_MEMORY_HEADER];
   for (const kind of EPISTEMIC_GROUP_ORDER) {
-    const lines = grouped[kind];
-    if (lines.length > 0) {
-      parts.push(`${EPISTEMIC_GROUP_LABELS[kind]}\n${lines.join("\n")}`);
+    const items = grouped[kind];
+    if (items.length > 0) {
+      const hasTimelineOrder = items.some((b) => b.narrativeOrder !== undefined);
+      const ordered = hasTimelineOrder
+        ? [...items].sort((a, b) => {
+            const ordA = a.narrativeOrder ?? Number.MAX_SAFE_INTEGER;
+            const ordB = b.narrativeOrder ?? Number.MAX_SAFE_INTEGER;
+            if (ordA !== ordB) {
+              return ordA - ordB;
+            }
+            return a.originalIndex - b.originalIndex;
+          })
+        : items;
+      parts.push(
+        `${EPISTEMIC_GROUP_LABELS[kind]}\n${ordered.map((b) => b.content).join("\n")}`,
+      );
     }
   }
   return parts.join("\n");
@@ -184,7 +200,10 @@ function buildMemoryCandidates(args: {
     const epistemicType: EpistemicType = memory.epistemicType ?? "fact";
     presentEpistemicGroups.add(epistemicType);
     const categoryLabel = MEMORY_CATEGORY_LABELS[memory.category];
-    const line = `- [${categoryLabel}] ${expandedContent}`;
+    const tag = memory.timelineStage
+      ? `${categoryLabel}·${memory.timelineStage}`
+      : categoryLabel;
+    const line = `- [${tag}] ${expandedContent}`;
     const lineTokens = estimateTokens(line, args.calibrationFactor);
     memoryCandidates.push({
       id: `memory-${memory.id}`,
@@ -195,6 +214,9 @@ function buildMemoryCandidates(args: {
       epistemicType,
       tokens: lineTokens,
       originalIndex: i,
+      ...(memory.narrativeOrder !== undefined
+        ? { narrativeOrder: memory.narrativeOrder }
+        : {}),
       included: false,
       truncated: false,
       reason: "budget_exceeded",

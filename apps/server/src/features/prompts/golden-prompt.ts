@@ -237,12 +237,18 @@ export async function buildGoldenPrompt(
     ...(hasWindowOverflow ? {} : { excludeInWindowNodeIds: ancestryIds }),
     signal: args.signal,
   });
-  let memorySnippets = retrieval.memories.map((mem) => ({
-    id: mem.id,
-    category: mem.category,
-    content: mem.content,
-    salience: mem.salience,
-    epistemicType: mem.epistemicType,
+  let memorySnippets = retrieval.items.map((item) => ({
+    id: item.memory.id,
+    category: item.memory.category,
+    content: item.memory.content,
+    salience: item.memory.salience,
+    epistemicType: item.memory.epistemicType,
+    ...(item.timelineStage !== undefined
+      ? {
+          timelineStage: item.timelineStage,
+          narrativeOrder: item.narrativeTurnIndex ?? -1,
+        }
+      : {}),
   }));
 
   if (memorySnippets.length === 0) {
@@ -279,12 +285,18 @@ export async function buildGoldenPrompt(
       forActorFirewall: isActorMode,
       signal: args.signal,
     });
-    memorySnippets = fullRetrieval.memories.map((mem) => ({
-      id: mem.id,
-      category: mem.category,
-      content: mem.content,
-      salience: mem.salience,
-      epistemicType: mem.epistemicType,
+    memorySnippets = fullRetrieval.items.map((item) => ({
+      id: item.memory.id,
+      category: item.memory.category,
+      content: item.memory.content,
+      salience: item.memory.salience,
+      epistemicType: item.memory.epistemicType,
+      ...(item.timelineStage !== undefined
+        ? {
+            timelineStage: item.timelineStage,
+            narrativeOrder: item.narrativeTurnIndex ?? -1,
+          }
+        : {}),
     }));
     return compilePrompt({
       session: args.session,

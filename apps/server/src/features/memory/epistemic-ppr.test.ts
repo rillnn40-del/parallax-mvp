@@ -32,6 +32,9 @@ import {
   float32ToBuffer,
 } from "./embeddings.ts";
 import {
+  formatEpistemicMemoriesBlock,
+} from "../prompts/compiler-knowledge.ts";
+import {
   isMemoryVisibleToActor,
   isMemoryVisibleToUser,
   resolveSupersededMemoryIds,
@@ -510,5 +513,274 @@ describe("MVP-B Step 2 — sqlite-vec edge fixes, epistemic firewall, supersedes
     expect(
       actorRecall.memories.some((m) => m.content.includes("9941")),
     ).toBe(false);
+  });
+
+  it("ranks rare 2-char CJK entities above high-DF distractor memories via unified continuous-IDF BM25 and suppresses glue-only matches", async () => {
+    const { db, deps, sessionId } = setupMemoryEnv(false);
+    openDbs.push(db);
+
+    for (let i = 0; i < 20; i += 1) {
+      await createMemory(deps, sessionId, {
+        content: `昨天在客厅说过的那件事情让第${String(i)}位客人一直在喝茶聊天。`,
+        category: "episodic",
+        salience: 0.9,
+      });
+    }
+    const targetMem = await createMemory(deps, sessionId, {
+      content: "青霜悄悄把旧海图留在走廊尽头的柜子里。",
+      category: "fact",
+      salience: 0.5,
+    });
+
+    const recall = await retrieveAncestryMemories(deps, {
+      sessionId,
+      queryText: "青霜昨天在客厅说过的那件事情",
+      limit: 5,
+    });
+    expect(recall.items[0]?.memory.id).toBe(targetMem.id);
+    expect(recall.items[0]?.matchedBy).toContain("bm25");
+
+    const glueOnly = await retrieveAncestryMemories(deps, {
+      sessionId,
+      queryText: "的了在",
+      limit: 5,
+    });
+    expect(glueOnly.items.some((item) => item.matchedBy.includes("bm25"))).toBe(
+      false,
+    );
+  });
+
+  it("propagates 1-hop and 2-hop associative recall via damped Epistemic PPR while severing secret, superseded, and sibling-branch bridges", async () => {
+    const { db, deps, sessionId, rootNodeId } = setupMemoryEnv(false);
+    openDbs.push(db);
+
+    const u1 = appendUserNode(db, sessionId, rootNodeId, "北码头出事了吗？");
+    const branchA = appendAssistantNode(db, sessionId, u1.id, "钟楼熄灯了。");
+    const branchB = appendAssistantNode(db, sessionId, u1.id, "另一条时间线。");
+
+    // 10 high-salience unrelated distractors
+    for (let i = 0; i < 10; i += 1) {
+      await createMemory(deps, sessionId, {
+        content: `日常茶话会第${String(i)}次记录了庭院花卉修剪进度。`,
+        category: "episodic",
+        salience: 0.92,
+        sourceNodeId: rootNodeId,
+      });
+    }
+
+    const seedA = await createMemory(deps, sessionId, {
+      content: "暴雨夜北码头钟楼突然熄灯停摆。",
+      category: "episodic",
+      salience: 0.7,
+      sourceNodeId: branchA.id,
+    });
+    const hop1 = await createMemory(deps, sessionId, {
+      content: "灯塔看守人急忙在阁楼点燃备用鲸油灯。",
+      category: "episodic",
+      salience: 0.4,
+      sourceNodeId: branchA.id,
+    });
+    const hop2 = await createMemory(deps, sessionId, {
+      content: "港务长趁机在南舱卸载一批未申报的走私货箱。",
+      category: "fact",
+      salience: 0.4,
+      sourceNodeId: branchA.id,
+    });
+    const refutedBridge = await createMemory(deps, sessionId, {
+      content: "传言电路故障是流浪猫咬断电缆所致。",
+      category: "fact",
+      salience: 0.6,
+      sourceNodeId: rootNodeId,
+      epistemicType: "belief",
+    });
+    const refutation = await createMemory(deps, sessionId, {
+      content: "电工检查后证实电缆系人为利器切断。",
+      category: "fact",
+      salience: 0.85,
+      sourceNodeId: branchA.id,
+    });
+    const behindRefuted = await createMemory(deps, sessionId, {
+      content: "流浪猫常在老仓库屋檐下躲雨。",
+      category: "fact",
+      salience: 0.3,
+      sourceNodeId: rootNodeId,
+    });
+    const siblingTarget = await createMemory(deps, sessionId, {
+      content: "兄弟分支独有的隐藏证词藏在红漆匣内。",
+      category: "fact",
+      salience: 0.3,
+      sourceNodeId: rootNodeId,
+    });
+
+    const now = Date.now();
+    const insEdge = db.prepare(
+      `INSERT INTO memory_edges (id, session_id, source_memory_id, target_memory_id, relation, weight, created_at_node_id, created_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    // Valid safe 2-hop chain on Branch A
+    insEdge.run("e_a_h1", sessionId, seedA.id, hop1.id, "causes", 0.9, branchA.id, now);
+    insEdge.run("e_h1_h2", sessionId, hop1.id, hop2.id, "related_to", 0.85, branchA.id, now + 1);
+    // Refuted bridge chain: seedA -> refutedBridge (superseded on Branch A) -> behindRefuted
+    insEdge.run("e_a_ref", sessionId, seedA.id, refutedBridge.id, "related_to", 0.9, rootNodeId, now + 2);
+    insEdge.run("e_ref_cat", sessionId, refutedBridge.id, behindRefuted.id, "related_to", 0.9, rootNodeId, now + 3);
+    insEdge.run("e_sup_ref", sessionId, refutation.id, refutedBridge.id, "supersedes", 1.0, branchA.id, now + 4);
+    // Sibling-branch-only associative edge (created on Branch B)
+    insEdge.run("e_sib_only", sessionId, seedA.id, siblingTarget.id, "related_to", 0.95, branchB.id, now + 5);
+
+    const branchAAncestry = [rootNodeId, u1.id, branchA.id];
+    const recallA = await retrieveAncestryMemories(deps, {
+      sessionId,
+      queryText: "北码头钟楼熄灯",
+      ancestryNodeIds: branchAAncestry,
+      forActorFirewall: true,
+      limit: 6,
+    });
+
+    expect(recallA.items[0]?.memory.id).toBe(seedA.id);
+    const hitHop1 = recallA.items.find((item) => item.memory.id === hop1.id);
+    const hitHop2 = recallA.items.find((item) => item.memory.id === hop2.id);
+    expect(hitHop1).toBeDefined();
+    expect(hitHop1?.matchedBy).toContain("ppr");
+    expect(hitHop2).toBeDefined();
+    expect(hitHop2?.matchedBy).toContain("ppr");
+
+    // Superseded node and the node reachable ONLY behind it must NOT get PPR boost
+    expect(recallA.memories.map((m) => m.id)).not.toContain(refutedBridge.id);
+    const hitCat = recallA.items.find((item) => item.memory.id === behindRefuted.id);
+    expect(hitCat?.matchedBy ?? []).not.toContain("ppr");
+
+    // Sibling-branch edge created on branchB must NOT propagate on branchA
+    const hitSibOnA = recallA.items.find((item) => item.memory.id === siblingTarget.id);
+    expect(hitSibOnA?.matchedBy ?? []).not.toContain("ppr");
+
+    // Zero-relevance out-of-domain query must NEVER trigger phantom PPR from salience alone
+    const oodRecall = await retrieveAncestryMemories(deps, {
+      sessionId,
+      queryText: "火星轨道空间站量子芯片",
+      ancestryNodeIds: branchAAncestry,
+      forActorFirewall: true,
+      limit: 6,
+    });
+    expect(oodRecall.items.some((item) => item.matchedBy.includes("ppr"))).toBe(
+      false,
+    );
+  });
+
+  it("derives zero-migration narrative timeline stages from ancestryNodeIds, breaks equal-relevance ties by narrative recency, and orders epistemic prompt lines chronologically", async () => {
+    const { db, deps, sessionId, rootNodeId } = setupMemoryEnv(false);
+    openDbs.push(db);
+
+    const ancestry: string[] = [rootNodeId];
+    let parentId = rootNodeId;
+    const assistantNodeIds: string[] = [];
+    for (let t = 1; t <= 5; t += 1) {
+      const u = appendUserNode(db, sessionId, parentId, `第${String(t)}轮提问`);
+      const a = appendAssistantNode(db, sessionId, u.id, `第${String(t)}轮回复`);
+      ancestry.push(u.id, a.id);
+      assistantNodeIds.push(a.id);
+      parentId = a.id;
+    }
+
+    // Create recent memory FIRST so its wall-clock updated_at_ms is OLDER than earlyMem,
+    // proving ranking uses narrative ancestry depth rather than wall-clock timestamp.
+    const recentMem = await createMemory(deps, sessionId, {
+      content: "港务铜钥匙目前放在钟楼二层抽屉里。",
+      category: "world_state",
+      salience: 0.8,
+      sourceNodeId: assistantNodeIds[4]!,
+    });
+    const midMem = await createMemory(deps, sessionId, {
+      content: "港务铜钥匙曾在雾夜被借去检修铁闸。",
+      category: "episodic",
+      salience: 0.75,
+      sourceNodeId: assistantNodeIds[2]!,
+    });
+    const earlyMem = await createMemory(deps, sessionId, {
+      content: "港务铜钥匙最初挂在北门值班室墙上。",
+      category: "world_state",
+      salience: 0.8,
+      sourceNodeId: assistantNodeIds[0]!,
+    });
+    const globalMem = await createMemory(deps, sessionId, {
+      content: "雾岛绫向来习惯把重要钥匙编上铜牌。",
+      category: "fact",
+      salience: 0.7,
+      isGlobal: true,
+    });
+
+    const recall = await retrieveAncestryMemories(deps, {
+      sessionId,
+      queryText: "港务铜钥匙",
+      ancestryNodeIds: ancestry,
+      limit: 6,
+    });
+
+    const recentItem = recall.items.find((i) => i.memory.id === recentMem.id);
+    const midItem = recall.items.find((i) => i.memory.id === midMem.id);
+    const earlyItem = recall.items.find((i) => i.memory.id === earlyMem.id);
+    const globalItem = recall.items.find((i) => i.memory.id === globalMem.id);
+
+    expect(recentItem).toBeDefined();
+    expect(earlyItem).toBeDefined();
+    expect(recentItem!.score).toBeGreaterThan(earlyItem!.score);
+    expect(recentItem!.timelineStage).toBe("近期");
+    expect(midItem!.timelineStage).toBe("较早");
+    expect(earlyItem!.timelineStage).toBe("早期");
+    expect(globalItem!.timelineStage).toBe("长期设定");
+    expect(recentItem!.narrativeTurnIndex).toBeGreaterThan(
+      earlyItem!.narrativeTurnIndex!,
+    );
+
+    // Chronological ordering inside epistemic prompt block: 长期设定 -> 早期 -> 较早 -> 近期
+    const formatted = formatEpistemicMemoriesBlock([
+      {
+        id: `memory-${recentMem.id}`,
+        rawId: recentMem.id,
+        label: "长期记忆",
+        tier: "knowledge",
+        content: `- [世界状态·近期] ${recentMem.content}`,
+        epistemicType: "fact",
+        tokens: 20,
+        originalIndex: 0,
+        narrativeOrder: recentItem!.narrativeTurnIndex ?? -1,
+        included: true,
+        truncated: false,
+        reason: null,
+      },
+      {
+        id: `memory-${earlyMem.id}`,
+        rawId: earlyMem.id,
+        label: "长期记忆",
+        tier: "knowledge",
+        content: `- [世界状态·早期] ${earlyMem.content}`,
+        epistemicType: "fact",
+        tokens: 20,
+        originalIndex: 1,
+        narrativeOrder: earlyItem!.narrativeTurnIndex ?? -1,
+        included: true,
+        truncated: false,
+        reason: null,
+      },
+      {
+        id: `memory-${globalMem.id}`,
+        rawId: globalMem.id,
+        label: "长期记忆",
+        tier: "knowledge",
+        content: `- [事实·长期设定] ${globalMem.content}`,
+        epistemicType: "fact",
+        tokens: 20,
+        originalIndex: 2,
+        narrativeOrder: -1,
+        included: true,
+        truncated: false,
+        reason: null,
+      },
+    ]);
+    const idxGlobal = formatted.indexOf("[事实·长期设定]");
+    const idxEarly = formatted.indexOf("[世界状态·早期]");
+    const idxRecent = formatted.indexOf("[世界状态·近期]");
+    expect(idxGlobal).toBeGreaterThanOrEqual(0);
+    expect(idxGlobal).toBeLessThan(idxEarly);
+    expect(idxEarly).toBeLessThan(idxRecent);
   });
 });
