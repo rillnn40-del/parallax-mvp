@@ -117,11 +117,26 @@ function removeMatchingFiles(rootDir, predicate) {
 }
 
 function prunePortableNodeModules(nodeModulesDir) {
-  // Remove root devDependencies that pnpm legacy deploy may hoist.
-  for (const devDir of ["@typescript", "typescript", "@types", ".pnpm"]) {
+  // Remove root devDependencies, pnpm metadata, and CLI .bin symlinks not needed at runtime.
+  for (const devDir of ["@typescript", "typescript", "@types", ".pnpm", ".bin"]) {
     const target = join(nodeModulesDir, devDir);
     if (existsSync(target)) {
       rmSync(target, { recursive: true, force: true });
+    }
+  }
+  // Remove any nested node_modules/.bin directories (POSIX CLI symlinks).
+  const binScanStack = [nodeModulesDir];
+  while (binScanStack.length > 0) {
+    const current = binScanStack.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === ".bin") {
+          rmSync(fullPath, { recursive: true, force: true });
+        } else {
+          binScanStack.push(fullPath);
+        }
+      }
     }
   }
 
@@ -345,17 +360,26 @@ function computeDirBytes(dir) {
   return total;
 }
 
+function getTarExecutable() {
+  if (IS_WIN) {
+    // Always invoke Windows built-in bsdtar so Git Bash's GNU tar never shadows it
+    // (GNU tar treats `D:\...` drive letters as remote hosts and lacks `-a` zip mode).
+    return join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe");
+  }
+  return "tar";
+}
+
 function createArchive(bundleDirName, version) {
   const archiveBase = `parallax-v${version}-${PLATFORM_TAG}-${ARCH_TAG}`;
   const archiveName = IS_WIN ? `${archiveBase}.zip` : `${archiveBase}.tar.gz`;
   const archivePath = join(DIST_PORTABLE_DIR, archiveName);
   rmSync(archivePath, { force: true });
 
+  const tarBin = getTarExecutable();
   if (IS_WIN) {
-    // Windows 10/11 & Server 2022/2025 ship bsdtar supporting `-a` zip creation.
-    runChecked("tar", ["-a", "-cf", archivePath, "-C", DIST_PORTABLE_DIR, bundleDirName]);
+    runChecked(tarBin, ["-a", "-cf", archivePath, "-C", DIST_PORTABLE_DIR, bundleDirName]);
   } else {
-    runChecked("tar", ["-czf", archivePath, "-C", DIST_PORTABLE_DIR, bundleDirName]);
+    runChecked(tarBin, ["-czf", archivePath, "-C", DIST_PORTABLE_DIR, bundleDirName]);
   }
 
   const hash = createHash("sha256")
@@ -410,10 +434,11 @@ async function stopChild(child) {
 async function cleanRoomSmokeTest(archivePath, bundleDirName) {
   const extractRoot = mkdtempSync(join(tmpdir(), "parallax-portable-smoke-"));
   try {
+    const tarBin = getTarExecutable();
     if (IS_WIN) {
-      runChecked("tar", ["-xf", archivePath, "-C", extractRoot]);
+      runChecked(tarBin, ["-xf", archivePath, "-C", extractRoot]);
     } else {
-      runChecked("tar", ["-xzf", archivePath, "-C", extractRoot]);
+      runChecked(tarBin, ["-xzf", archivePath, "-C", extractRoot]);
     }
 
     const extractedBundle = join(extractRoot, bundleDirName);
@@ -603,7 +628,6 @@ async function main() {
   removeMatchingFiles(join(stageDir, "src"), (name) => name.endsWith(".test.ts"));
 
   const stageNodeModules = join(stageDir, "node_modules");
-  assertZeroSymlinks(stageNodeModules);
   prunePortableNodeModules(stageNodeModules);
   buildCompiledSharedIntoNodeModules(stageNodeModules);
   assertZeroSymlinks(stageDir);
