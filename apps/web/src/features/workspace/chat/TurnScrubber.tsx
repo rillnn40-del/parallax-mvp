@@ -226,9 +226,9 @@ export interface TurnScrubberProps {
 }
 
 /**
- * Quiet left-margin astronomical turn scrubber (`Step U6`).
- * Anchors inside the chat stage's left breathing gutter via container queries
- * so it never collides with narrative prose or a future right-side panel.
+ * Quiet left-margin astronomical tick ruler (`Step U6`).
+ * Aligns to the reading column's left gutter (not the rail edge) via container
+ * query geometry, rests at ~30% opacity, and reveals on hover, focus, scroll, or scrub.
  */
 export function TurnScrubber({
   turns,
@@ -245,6 +245,7 @@ export function TurnScrubber({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
   const dotRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
   const isPointerScrubbingRef = useRef(false);
   const suppressNextClickRef = useRef(false);
@@ -338,6 +339,41 @@ export function TurnScrubber({
       ratios.clear();
     };
   }, [nodeIdToTurnIndex, scrollContainerRef, turns.length]);
+
+  // Reveal the resting ruler while the reading column scrolls (DOM dataset toggle, zero re-render).
+  useEffect(() => {
+    if (turns.length < MIN_SCRUBBER_TURNS) {
+      return;
+    }
+    const container = scrollContainerRef.current;
+    if (!container) {
+      return;
+    }
+    let timer: number | null = null;
+    const handleScroll = () => {
+      const nav = navRef.current;
+      if (!nav) {
+        return;
+      }
+      nav.dataset.revealed = "true";
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (navRef.current) {
+          navRef.current.dataset.revealed = "false";
+        }
+      }, 1200);
+    };
+    container.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", handleScroll);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [scrollContainerRef, turns.length]);
 
   const windowSlice = useMemo(
     () =>
@@ -484,12 +520,14 @@ export function TurnScrubber({
 
   return (
     <nav
+      ref={navRef}
       aria-label="对话轮次导航"
       data-testid="turn-scrubber"
+      data-scrubbing={scrubIndex !== null ? "true" : undefined}
       onMouseLeave={() => {
         setHoveredIndex(null);
       }}
-      className="oa-turn-scrubber group/scrubber pointer-events-auto absolute top-1/2 left-[14px] z-[var(--oa-z-float)] max-h-[calc(100%-48px)] -translate-y-1/2 select-none"
+      className="oa-turn-scrubber oa-col-geom pointer-events-auto absolute top-1/2 z-[var(--oa-z-float)] max-h-[calc(100%-48px)] -translate-y-1/2 select-none"
     >
       <div
         ref={trackRef}
@@ -498,15 +536,23 @@ export function TurnScrubber({
         onPointerMove={handleTrackPointerMove}
         onPointerUp={handleTrackPointerUp}
         onPointerCancel={handleTrackPointerCancel}
-        className={`relative flex flex-col items-center py-1 ${
+        className={`relative flex flex-col items-start py-2 ${
           scrubIndex !== null ? "cursor-grabbing" : ""
         }`}
       >
+        {/* Meridian hairline the graduation ticks hang from */}
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-[24px] w-px bg-[var(--oa-tick)] ${
+            windowSlice.hasMoreAbove ? "top-0" : "top-2"
+          } ${windowSlice.hasMoreBelow ? "bottom-0" : "bottom-2"}`}
+        />
+
         {windowSlice.hasMoreAbove ? (
           <span
             aria-hidden="true"
             data-testid="turn-scrubber-more-above"
-            className="mb-1 h-2 w-px bg-gradient-to-b from-transparent to-[var(--oa-ink-4)]"
+            className="pointer-events-none absolute top-0 left-[22px] h-3 w-[5px] bg-gradient-to-b from-[var(--oa-canvas)] to-transparent"
           />
         ) : null}
 
@@ -517,6 +563,19 @@ export function TurnScrubber({
           const label = turn.isGreeting
             ? "开场"
             : `第 ${String(turn.turnIndex)} 轮`;
+          const tickClass = turn.isStreaming
+            ? "oa-pulse-dot w-2.5 bg-[var(--oa-cyan)]"
+            : isCurrent
+              ? turn.starred
+                ? "w-3 bg-[var(--oa-gold)]"
+                : "w-3 bg-[var(--oa-ink-1)]"
+              : isPreviewed
+                ? turn.starred
+                  ? "w-2 bg-[var(--oa-gold)]"
+                  : "w-2 bg-[var(--oa-ink-2)]"
+                : turn.starred
+                  ? "w-1.5 bg-[var(--oa-gold-dim)]"
+                  : "w-1 bg-[var(--oa-ink-4)]";
 
           return (
             <button
@@ -548,21 +607,19 @@ export function TurnScrubber({
                 commitJump(globalIndex);
               }}
               onKeyDown={(e) => handleDotKeyDown(e, globalIndex)}
-              className="flex h-3 w-6 cursor-pointer items-center justify-center rounded-full focus-visible:outline-offset-0"
+              className="relative flex h-2.5 w-10 cursor-pointer items-center rounded-[var(--oa-r-in)] focus-visible:outline-offset-0"
             >
+              {isCurrent ? (
+                <span
+                  aria-hidden="true"
+                  className="oa-tnum pointer-events-none absolute right-[20px] text-oa-micro leading-none text-[var(--oa-ink-2)]"
+                >
+                  {turn.isGreeting ? "序" : String(turn.turnIndex)}
+                </span>
+              ) : null}
               <span
                 aria-hidden="true"
-                className={`rounded-full transition-[transform,background-color,opacity] duration-[120ms] ease-[var(--motion-ease-default)] ${
-                  turn.isStreaming
-                    ? "oa-pulse-dot size-[5px] bg-[var(--oa-cyan)]"
-                    : isCurrent || isPreviewed
-                      ? turn.starred
-                        ? "size-[6px] bg-[var(--oa-gold)]"
-                        : "size-[6px] bg-[var(--oa-ink-1)]"
-                      : turn.starred
-                        ? "size-[4.5px] bg-[var(--oa-gold-dim)] group-hover/scrubber:bg-[var(--oa-gold)]"
-                        : "size-[4px] bg-[var(--oa-ink-4)] group-hover/scrubber:bg-[var(--oa-ink-3)]"
-                } ${isPreviewed ? "scale-115" : ""}`}
+                className={`ml-[24px] h-px transition-[width,background-color] duration-[120ms] ease-[var(--motion-ease-default)] ${tickClass}`}
               />
             </button>
           );
@@ -572,7 +629,7 @@ export function TurnScrubber({
           <span
             aria-hidden="true"
             data-testid="turn-scrubber-more-below"
-            className="mt-1 h-2 w-px bg-gradient-to-t from-transparent to-[var(--oa-ink-4)]"
+            className="pointer-events-none absolute bottom-0 left-[22px] h-3 w-[5px] bg-gradient-to-t from-[var(--oa-canvas)] to-transparent"
           />
         ) : null}
 
@@ -582,7 +639,7 @@ export function TurnScrubber({
             aria-live="polite"
             data-testid="turn-scrubber-preview"
             style={{ top: `${String(previewTopPercent)}%` }}
-            className="pointer-events-none absolute left-8 z-[var(--oa-z-popover)] w-[248px] -translate-y-1/2 rounded-[var(--oa-r-card)] border border-[var(--oa-line)] bg-[var(--oa-lift)] px-3 py-2 text-left shadow-[var(--oa-shadow-float)]"
+            className="pointer-events-none absolute left-12 z-[var(--oa-z-popover)] w-[248px] -translate-y-1/2 rounded-[var(--oa-r-card)] border border-[var(--oa-line)] bg-[var(--oa-lift)] px-3 py-2 text-left shadow-[var(--oa-shadow-float)]"
           >
             <div className="flex items-center justify-between gap-2 text-oa-micro">
               <div className="flex min-w-0 items-center gap-1.5 text-[var(--oa-ink-2)]">

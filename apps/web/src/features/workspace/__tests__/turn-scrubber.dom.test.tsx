@@ -375,6 +375,34 @@ describe("TurnScrubber DOM integration inside ChatStage", () => {
     });
   });
 
+  it("rests quietly and reveals the tick ruler while the reading column scrolls", () => {
+    vi.useFakeTimers();
+    try {
+      const ancestry = [
+        makeNode("g0", "assistant", "开场一"),
+        makeNode("u1", "user", "玩家一"),
+        makeNode("a1", "assistant", "角色一"),
+        makeNode("u2", "user", "玩家二"),
+        makeNode("a2", "assistant", "角色二"),
+        makeNode("u3", "user", "玩家三"),
+        makeNode("a3", "assistant", "角色三"),
+      ];
+      renderChatStageWithAncestry(ancestry);
+
+      const scrubber = screen.getByTestId("turn-scrubber");
+      expect(scrubber.className).toContain("oa-col-geom");
+      expect(scrubber.dataset.revealed).toBeUndefined();
+
+      fireEvent.scroll(screen.getByTestId("chat-scroll-container"));
+      expect(scrubber.dataset.revealed).toBe("true");
+
+      vi.advanceTimersByTime(1300);
+      expect(scrubber.dataset.revealed).toBe("false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("supports pointer scrubbing across the track and commits a single jump on release", () => {
     const ancestry = [
       makeNode("g0", "assistant", "开场一"),

@@ -1528,24 +1528,20 @@ export function ChatStage({
           )}
         </div>
       </div>
-      </div>
 
-      {/* Floating scroll-to-bottom pill (right-aligned above dock so it never covers left-aligned prose or turn actions) */}
-      {showScrollBottom ? (
-        <div className="pointer-events-none relative z-[var(--oa-z-float)] h-0 px-4 sm:px-8">
-          <div className="oa-optical-col oa-col flex justify-end">
-            <button
-              type="button"
-              data-testid="scroll-to-bottom-pill"
-              onClick={() => scrollToBottom(true)}
-              className="pointer-events-auto mr-1 -translate-y-9 inline-flex items-center gap-1.5 rounded-full border border-[var(--oa-line)] bg-[var(--oa-lift)] px-3 py-1 text-oa-meta text-[var(--oa-ink-1)] shadow-[var(--oa-shadow-float)] transition-[border-color,transform] duration-[140ms] hover:border-[var(--oa-gold-line)] hover:text-[var(--oa-gold)] active:scale-[0.97]"
-            >
-              <ArrowDown className="size-3.5" aria-hidden="true" />
-              <span>{isStreaming ? "正在生成 · 回到底部" : "回到底部"}</span>
-            </button>
-          </div>
-        </div>
-      ) : null}
+        {/* Scroll-to-bottom pill: right gutter beside the reading column when wide, faded dock strip otherwise */}
+        {showScrollBottom ? (
+          <button
+            type="button"
+            data-testid="scroll-to-bottom-pill"
+            onClick={() => scrollToBottom(true)}
+            className="oa-scroll-pill-anchor oa-col-geom absolute z-[var(--oa-z-float)] inline-flex items-center gap-1.5 rounded-full border border-[var(--oa-line)] bg-[var(--oa-lift)] px-3 py-1 text-oa-meta whitespace-nowrap text-[var(--oa-ink-2)] shadow-[var(--oa-shadow-float)] transition-[border-color,color,transform] duration-[140ms] hover:border-[var(--oa-gold-line)] hover:text-[var(--oa-gold)] active:scale-[0.97]"
+          >
+            <ArrowDown className="size-3.5" aria-hidden="true" />
+            <span>{isStreaming ? "正在生成 · 回到底部" : "回到底部"}</span>
+          </button>
+        ) : null}
+      </div>
 
       {/* Bottom elevated composer dock */}
       <ComposerDock

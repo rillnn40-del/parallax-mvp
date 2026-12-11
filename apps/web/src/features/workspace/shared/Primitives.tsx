@@ -261,10 +261,10 @@ export function OaKbd({
 }) {
   return (
     <kbd
-      className={`inline-flex shrink-0 items-center rounded-[var(--oa-r-in)] border px-1.5 py-0.5 font-mono text-[11px] leading-none ${
+      className={`inline-flex shrink-0 items-center rounded-[var(--oa-r-in)] px-1.5 py-0.5 font-mono text-[11px] leading-none ${
         tone === "inverted"
-          ? "border-current/25 opacity-75"
-          : "border-[var(--oa-line-soft)] bg-[var(--oa-fill-soft)] text-[var(--oa-ink-3)]"
+          ? "opacity-60"
+          : "bg-[var(--oa-fill)] text-[var(--oa-ink-3)]"
       } ${className}`}
     >
       {children}
