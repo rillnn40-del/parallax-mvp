@@ -64,37 +64,44 @@ flowchart LR
 
 ## 快速开始
 
-### 1. 开发模式（前后端热重载）
-
-```bash
-# 可选：复制环境变量模板（默认绑定 127.0.0.1:3001）
-cp .env.example .env
-
-# 安装依赖
-pnpm install
-
-# 并行启动后端 (--dev) 与 Vite 前端开发服务
-pnpm dev
-```
-
-### 2. 本地常驻运行（单进程内嵌生产构建）
+### 1. 本地常驻运行（单进程内嵌生产构建）
 
 构建完成后，服务端会自动托管 `apps/web/dist` 并启用严格 CSP，只需运行单个 Node 进程：
 
 ```bash
+# 可选：复制配置模板（服务端启动时自动读取根目录 .env，不会覆盖显式环境变量）
+cp .env.example .env
+
+# 安装依赖（better-sqlite3 与 sqlite-vec 均直接使用预编译二进制，无需本机 C++ 编译器）
+pnpm install
+
+# 构建前端静态资源并校验全仓类型
 pnpm build
-pnpm --filter @parallax/server start
+
+# 启动单进程服务
+pnpm start
 ```
 
-启动后访问 `http://127.0.0.1:3001`（或自定义端口）。
+启动后访问工作台 `http://127.0.0.1:3001/app`（访问 `/` 为 3D 展示页；如需将数据库独立存放在仓库之外，在 `.env` 或环境变量中设置 `PARALLAX_DATA_DIR` 即可）。
+
+### 2. 开发模式（前后端热重载）
+
+```bash
+pnpm install
+pnpm dev
+```
+
+开发模式下 Vite 运行在 `http://127.0.0.1:5173/app`，自动将 `/api` 与 `/media` 代理至后端（`127.0.0.1:3001`）。
 
 ### 环境变量（见 [.env.example](./.env.example)）
+
+服务端启动时按 **显式环境变量 > `apps/server/.env` > 仓库根目录 `.env`** 优先级自动加载：
 
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `PARALLAX_HOST` | `127.0.0.1` | 监听地址（推荐保持回环地址） |
 | `PARALLAX_PORT` | `3001` | 监听端口 |
-| `PARALLAX_DATA_DIR` | `./data` | SQLite 数据库目录（经工作区脚本启动时位于 `apps/server/data`，已排除出 Git） |
+| `PARALLAX_DATA_DIR` | `./data` | SQLite 数据库目录（经 `pnpm start` / `pnpm dev` 启动时位于 `apps/server/data`，已排除出 Git；推荐日常游玩指定独立绝对路径） |
 | `PARALLAX_OUTBOUND_PROXY` | 未设置 | 可选服务端专用出站代理 URL（前端仅暴露布尔开关，代理地址不回传客户端） |
 | `PARALLAX_WEB_DIST_DIR` | `apps/web/dist` | 可选生产静态资源目录覆盖 |
 

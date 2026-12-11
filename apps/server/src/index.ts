@@ -1,7 +1,12 @@
 import { join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import { createServerRuntime } from "./app.ts";
+import { loadLocalEnvFiles } from "./lib/env-loader.ts";
 import { hasStaticDistIndex } from "./lib/static-hosting.ts";
+
+const serverRootDir = resolve(import.meta.dirname, "..");
+const repoRootDir = resolve(serverRootDir, "../..");
+loadLocalEnvFiles([join(serverRootDir, ".env"), join(repoRootDir, ".env")]);
 
 const devMode = process.argv.includes("--dev");
 const hostname = process.env["PARALLAX_HOST"] ?? "127.0.0.1";
