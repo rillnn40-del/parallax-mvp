@@ -14,26 +14,30 @@ import {
  */
 
 const NUCLEUS: readonly KeplerTint[] = [
-  [1.0, 0.95, 0.86],
-  [0.82, 0.9, 1.0],
+  [1.0, 0.91, 0.76],
+  [0.92, 0.91, 0.95],
+  [0.94, 0.74, 0.52],
 ];
 
+// Diffuse layers stay strictly in the gold / silver-blue family: violet is
+// reserved for one accent ring and the backdrop haze so it reads as an accent.
 const DISK: readonly KeplerTint[] = [
-  [0.86, 0.94, 1.0],
-  [0.42, 0.66, 1.0],
-  [0.52, 0.38, 0.98],
-  [0.86, 0.28, 0.62],
+  [1.0, 0.86, 0.66],
+  [0.92, 0.66, 0.42],
+  [0.4, 0.6, 0.94],
+  [0.74, 0.8, 0.92],
 ];
 
 const HALO: readonly KeplerTint[] = [
-  [0.38, 0.52, 1.0],
-  [0.68, 0.34, 0.86],
+  [0.4, 0.56, 0.9],
+  [0.74, 0.78, 0.9],
+  [0.88, 0.7, 0.5],
 ];
 
 const DUST: readonly KeplerTint[] = [
-  [0.3, 0.46, 0.86],
-  [0.56, 0.4, 0.8],
-  [0.26, 0.56, 0.66],
+  [0.42, 0.56, 0.86],
+  [0.76, 0.8, 0.9],
+  [0.86, 0.7, 0.52],
 ];
 
 const RING_SPECS: readonly {
@@ -41,76 +45,99 @@ const RING_SPECS: readonly {
   readonly width: number;
   readonly inclination: number;
   readonly node: number;
+  readonly brightness: number;
+  readonly size: number;
   readonly palette: readonly KeplerTint[];
 }[] = [
+  // Hero A — luminous ice-sapphire inner ring
   {
     radius: 1.95,
-    width: 0.1,
+    width: 0.11,
     inclination: 0.3,
     node: 0.2,
+    brightness: 0.5,
+    size: 0.049,
     palette: [
-      [0.3, 0.95, 0.98],
-      [0.62, 0.98, 1.0],
+      [0.36, 0.72, 1.0],
+      [0.7, 0.89, 1.0],
     ],
   },
+  // The single violet accent — twilight indigo-violet arc
   {
     radius: 2.65,
-    width: 0.13,
+    width: 0.14,
     inclination: -0.44,
     node: 1.4,
+    brightness: 0.34,
+    size: 0.044,
     palette: [
-      [0.66, 0.48, 1.0],
-      [0.86, 0.7, 1.0],
+      [0.48, 0.38, 0.96],
+      [0.74, 0.6, 0.98],
     ],
   },
+  // Hero B — burnished stellar gold primary worldline ring
   {
     radius: 3.7,
-    width: 0.12,
+    width: 0.13,
     inclination: 0.66,
     node: 2.6,
+    brightness: 0.56,
+    size: 0.052,
     palette: [
-      [1.0, 0.74, 0.36],
-      [1.0, 0.9, 0.66],
+      [1.0, 0.72, 0.34],
+      [1.0, 0.88, 0.62],
     ],
   },
+  // Warm secondary — copper with a faint rose blush
   {
     radius: 4.42,
-    width: 0.14,
+    width: 0.15,
     inclination: -0.2,
     node: 3.9,
+    brightness: 0.38,
+    size: 0.047,
     palette: [
-      [1.0, 0.44, 0.74],
-      [1.0, 0.72, 0.86],
+      [0.9, 0.5, 0.44],
+      [0.98, 0.74, 0.56],
     ],
   },
+  // Grand sweeping arc — deep ultramarine sapphire
   {
     radius: 5.42,
-    width: 0.12,
+    width: 0.13,
     inclination: 0.86,
     node: 5.1,
+    brightness: 0.44,
+    size: 0.047,
     palette: [
-      [0.36, 0.64, 1.0],
-      [0.7, 0.86, 1.0],
+      [0.3, 0.54, 0.98],
+      [0.62, 0.8, 1.0],
     ],
   },
+  // Outer astrolabe rim — glacial aquamarine-blue
   {
     radius: 6.24,
-    width: 0.15,
+    width: 0.16,
     inclination: -0.6,
     node: 0.9,
+    brightness: 0.3,
+    size: 0.044,
     palette: [
-      [0.46, 1.0, 0.74],
-      [0.8, 1.0, 0.9],
+      [0.36, 0.72, 0.88],
+      [0.7, 0.88, 0.96],
     ],
   },
+  // Outer veil — steel blue fading into burnished bronze
   {
     radius: 7.25,
-    width: 0.18,
+    width: 0.2,
     inclination: 0.36,
     node: 2.2,
+    brightness: 0.34,
+    size: 0.046,
     palette: [
-      [0.96, 0.52, 1.0],
-      [1.0, 0.82, 0.54],
+      [0.56, 0.66, 0.9],
+      [0.96, 0.7, 0.46],
     ],
   },
 ];
@@ -126,14 +153,14 @@ const NUCLEUS_LAYER: KeplerLayer = {
   nodeSpread: Math.PI,
   eccentricity: 0.16,
   thickness: 0.92,
-  size: 0.085,
+  size: 0.072,
   sizeJitter: 0.5,
-  brightness: 0.29,
-  brightnessJitter: 0.35,
+  brightness: 0.2,
+  brightnessJitter: 0.38,
   spin: 1,
   arms: 0,
   waveStrength: 0,
-  flareRate: 0.03,
+  flareRate: 0.032,
   gaps: [],
   palette: NUCLEUS,
   // The nucleus star cluster hands the stage over to the raymarched singularity
@@ -156,12 +183,12 @@ const DISK_LAYER: KeplerLayer = {
   thickness: 0.022,
   size: 0.046,
   sizeJitter: 0.5,
-  brightness: 0.44,
+  brightness: 0.46,
   brightnessJitter: 0.4,
   spin: 1,
   arms: 2,
-  waveStrength: 0.55,
-  flareRate: 0.02,
+  waveStrength: 0.6,
+  flareRate: 0.026,
   gaps: [
     [3.08, 3.34],
     [4.76, 5.02],
@@ -184,12 +211,12 @@ const HALO_LAYER: KeplerLayer = {
   thickness: 0.8,
   size: 0.04,
   sizeJitter: 0.5,
-  brightness: 0.2,
+  brightness: 0.23,
   brightnessJitter: 0.45,
   spin: 0.8,
   arms: 0,
   waveStrength: 0,
-  flareRate: 0.01,
+  flareRate: 0.012,
   gaps: [],
   palette: HALO,
   closeRetention: 0.2,
@@ -207,14 +234,14 @@ const DUST_LAYER: KeplerLayer = {
   nodeSpread: Math.PI,
   eccentricity: 0.08,
   thickness: 0.75,
-  size: 0.062,
+  size: 0.06,
   sizeJitter: 0.55,
-  brightness: 0.3,
+  brightness: 0.31,
   brightnessJitter: 0.5,
   spin: 0.6,
   arms: 0,
   waveStrength: 0,
-  flareRate: 0.02,
+  flareRate: 0.022,
   gaps: [],
   palette: DUST,
   closeRetention: 0.2,
@@ -228,19 +255,19 @@ function ringLayers(): KeplerLayer[] {
     radiusMax: ring.radius + ring.width,
     radialBias: 1,
     inclination: ring.inclination,
-    inclinationSpread: 0.012,
+    inclinationSpread: 0.014,
     nodeAngle: ring.node,
-    nodeSpread: 0.02,
+    nodeSpread: 0.022,
     eccentricity: 0.07 + (index % 3) * 0.03,
-    thickness: 0.011,
-    size: 0.05,
+    thickness: 0.012,
+    size: ring.size,
     sizeJitter: 0.45,
-    brightness: 0.52,
-    brightnessJitter: 0.35,
+    brightness: ring.brightness,
+    brightnessJitter: 0.38,
     spin: 1,
     arms: 2,
-    waveStrength: 0.3,
-    flareRate: 0.025,
+    waveStrength: 0.32,
+    flareRate: 0.026,
     gaps: [],
     palette: ring.palette,
     closeRetention: 0.68,
@@ -291,6 +318,9 @@ export function createLandingNebula(): KeplerField {
     near: 1.5,
     far: 30,
     brightness: 1,
+    saturationMin: 0.74,
+    saturationMax: 1.14,
+    heatTint: [1.0, 0.93, 0.82],
     // The black hole's event-horizon mask writes depth, so rings passing in
     // front of it stay visible while everything behind it is culled.
     depthTest: true,

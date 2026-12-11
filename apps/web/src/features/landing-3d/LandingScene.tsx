@@ -118,12 +118,12 @@ void main() {
   float bandOffset = (dir.y - 0.04) * 2.3;
   float band = exp(-bandOffset * bandOffset);
 
-  vec3 color = vec3(0.010, 0.012, 0.028);
-  color += vec3(0.10, 0.07, 0.34) * smoothstep(0.34, 0.86, clouds) * (0.3 + 0.7 * band);
-  color += vec3(0.03, 0.19, 0.27) * smoothstep(0.46, 0.9, wisps) * band * 0.75;
-  color += vec3(0.30, 0.06, 0.24) * smoothstep(0.52, 0.95, clouds * wisps * 2.0) * 0.48;
+  vec3 color = vec3(0.015, 0.014, 0.024);
+  color += vec3(0.092, 0.094, 0.225) * smoothstep(0.30, 0.85, clouds) * (0.34 + 0.66 * band);
+  color += vec3(0.042, 0.130, 0.200) * smoothstep(0.42, 0.88, wisps) * band * 0.70;
+  color += vec3(0.225, 0.090, 0.125) * smoothstep(0.48, 0.92, clouds * wisps * 2.0) * 0.62;
 
-  gl_FragColor = vec4(color * mix(0.55, 1.0, uZoom), 1.0);
+  gl_FragColor = vec4(color * mix(0.62, 1.0, uZoom), 1.0);
 }
 `;
 
@@ -149,20 +149,25 @@ void main() {
   float d = length(c);
   float edge = 1.0 - smoothstep(0.82, 1.0, d);
 
-  float core = exp(-d * d * 90.0);
-  float halo = exp(-d * 7.0) * 0.55;
-  float veil = exp(-d * 2.4) * 0.2;
-  float streak = exp(-abs(c.y) * 46.0) * exp(-abs(c.x) * 2.6) * 0.55
+  float core = exp(-d * d * 170.0);
+  float crown = exp(-d * 10.5) * 0.42;
+  float halo = exp(-d * 5.2) * 0.24;
+  float veil = exp(-d * 2.2) * 0.12;
+  float streak = exp(-abs(c.y) * 54.0) * exp(-abs(c.x) * 2.8) * 0.46
     * (1.0 - smoothstep(0.6, 1.0, abs(c.x)));
-  float breathe = 1.0 + 0.06 * sin(uTime * 1.7);
+  float breathe = 1.0 + 0.05 * sin(uTime * 1.7);
 
-  float energy = (core * 1.12 + halo + veil + streak * (0.6 + 0.8 * uCharge))
+  float energy = (core * 0.78 + crown + halo + veil + streak * (0.55 + 0.75 * uCharge))
     * breathe * edge;
-  vec3 tint = mix(vec3(0.5, 0.62, 1.0), vec3(1.0, 0.94, 0.86), core);
+  vec3 outerTint = vec3(0.48, 0.64, 0.92);
+  vec3 warmCrown = vec3(0.96, 0.80, 0.56);
+  vec3 hotCore = vec3(1.0, 0.95, 0.88);
+  vec3 tint = mix(outerTint, warmCrown, smoothstep(0.05, 0.45, core + crown));
+  tint = mix(tint, hotCore, smoothstep(0.35, 0.9, core));
 
   gl_FragColor = vec4(
     tint,
-    energy * mix(0.38, 1.25, uZoom) * (1.0 + 0.6 * uCharge) * uFade
+    energy * mix(0.34, 0.86, uZoom) * (1.0 + 0.55 * uCharge) * uFade
   );
 }
 `;

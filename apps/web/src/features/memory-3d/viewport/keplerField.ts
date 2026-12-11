@@ -85,6 +85,12 @@ export interface KeplerFieldOptions {
    * which keeps every particle visible regardless of draw order.
    */
   readonly depthTest?: boolean;
+  /** Lower bound of the far-field saturation curve (defaults to `0.5`). */
+  readonly saturationMin?: number;
+  /** Upper bound of the close-up saturation curve (defaults to `1.32`). */
+  readonly saturationMax?: number;
+  /** Warmth tint blended into near-core particles (defaults to cool starlight). */
+  readonly heatTint?: KeplerTint;
   /**
    * Optional pre-generated immutable CPU attribute buffers so recreating a
    * field (e.g. after WebGL context recovery or StrictMode remount) skips
@@ -121,6 +127,9 @@ export interface KeplerUniforms {
   readonly uNearFadeEnd: { value: number };
   readonly uHeat: { value: number };
   readonly uHeatRadius: { value: number };
+  readonly uHeatTint: { value: readonly [number, number, number] };
+  readonly uSaturationMin: { value: number };
+  readonly uSaturationMax: { value: number };
   readonly uRipples: { value: Vector4[] };
   readonly uRippleSpeed: { value: number };
   readonly uRippleWidth: { value: number };
@@ -167,6 +176,9 @@ uniform float uNearFadeStart;
 uniform float uNearFadeEnd;
 uniform float uHeat;
 uniform float uHeatRadius;
+uniform vec3 uHeatTint;
+uniform float uSaturationMin;
+uniform float uSaturationMax;
 uniform vec4 uRipples[${String(RIPPLE_SLOTS)}];
 uniform float uRippleSpeed;
 uniform float uRippleWidth;
@@ -279,11 +291,12 @@ void main() {
   }
 
   float heat = (1.0 - smoothstep(0.25, uHeatRadius, r)) * uHeat;
-  vec3 tint = mix(aTint, vec3(0.94, 0.97, 1.0), heat * 0.6);
+  vec3 tint = mix(aTint, uHeatTint, heat * 0.55);
   float luma = dot(tint, vec3(0.299, 0.587, 0.114));
-  float saturation = mix(0.5, 1.32, clamp(closeness * 0.55 + uZoom * 0.65, 0.0, 1.0));
+  float satT = clamp(closeness * 0.55 + uZoom * 0.65, 0.0, 1.0);
+  float saturation = mix(uSaturationMin, uSaturationMax, satT);
   vColor = max(mix(vec3(luma), tint, saturation), 0.0);
-  vColor = mix(vColor, vec3(1.0, 0.96, 0.9), clamp(boost * 0.6 + uCharge * 0.18, 0.0, 0.8));
+  vColor = mix(vColor, vec3(1.0, 0.94, 0.84), clamp(boost * 0.55 + uCharge * 0.16, 0.0, 0.78));
   // Diffraction spikes are a far-field accent. They now follow the circle of
   // confusion instead of the close-up factor, so in-focus rings keep their
   // sparkle and cross flares while only out-of-focus bokeh loses them.
@@ -511,6 +524,9 @@ export function createKeplerField(options: KeplerFieldOptions): KeplerField {
     uNearFadeEnd: { value: options.nearFadeEnd },
     uHeat: { value: 1 },
     uHeatRadius: { value: options.heatRadius },
+    uHeatTint: { value: options.heatTint ?? [0.94, 0.97, 1.0] },
+    uSaturationMin: { value: options.saturationMin ?? 0.5 },
+    uSaturationMax: { value: options.saturationMax ?? 1.32 },
     uRipples: {
       value: Array.from({ length: RIPPLE_SLOTS }, () => new Vector4(0, 0, 0, -1)),
     },
