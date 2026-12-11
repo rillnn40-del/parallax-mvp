@@ -425,6 +425,32 @@
   background: linear-gradient(to bottom, transparent, var(--oa-rail));
 }
 
+/* Step U6 · Left-margin astronomical turn scrubber (visible only when left gutter >= 72px) */
+.oa-chat-scrubber-host {
+  container-type: inline-size;
+  container-name: chat-stage;
+}
+
+.oa-turn-scrubber {
+  display: none;
+}
+
+@container chat-stage (min-width: 1320px) {
+  .oa-turn-scrubber {
+    display: flex;
+  }
+}
+
+.oa-shell[data-rail-collapsed="true"] .oa-turn-scrubber {
+  display: none;
+}
+
+@container chat-stage (min-width: 1140px) {
+  .oa-shell[data-rail-collapsed="true"] .oa-turn-scrubber {
+    display: flex;
+  }
+}
+
 /* ==========================================================================
    Preserved Landing Showcase Transition (required by read-only LandingShowcase)
    ========================================================================== */

@@ -57,6 +57,12 @@ import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
 import { SafeRpMarkdown } from "./SafeRpMarkdown.tsx";
 import { TurnRow } from "./TurnRow.tsx";
+import {
+  LIVE_STREAM_ANCHOR_ID,
+  type ScrubberTurnItem,
+  TurnScrubber,
+  buildScrubberTurns,
+} from "./TurnScrubber.tsx";
 import { buildTimelineRenderPlan } from "./timelinePlan.ts";
 
 const REATTACH_BOTTOM_THRESHOLD_PX = 8;
@@ -201,8 +207,17 @@ export function ChatStage({
   );
 
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [localFlashNodeId, setLocalFlashNodeId] = useState<string | null>(null);
+  const localFlashTimerRef = useRef<number | null>(null);
   const [liveTraceOpen, setLiveTraceOpen] = useState(false);
   const [liveLookupOpen, setLiveLookupOpen] = useState(false);
+  useEffect(() => {
+    return () => {
+      if (localFlashTimerRef.current !== null) {
+        window.clearTimeout(localFlashTimerRef.current);
+      }
+    };
+  }, []);
   const liveTurnKey = streamEntry
     ? `${streamEntry.turnId ?? "pending"}:${String(streamEntry.startedAtMs)}`
     : null;
@@ -441,6 +456,11 @@ export function ChatStage({
       lastSessionRef.current = sessionId;
       autoFollowRef.current = false;
       setShowScrollBottom(false);
+      setLocalFlashNodeId(null);
+      if (localFlashTimerRef.current !== null) {
+        window.clearTimeout(localFlashTimerRef.current);
+        localFlashTimerRef.current = null;
+      }
       if (initialScrollTop === undefined && !flashNodeId) {
         window.requestAnimationFrame(() => {
           scrollToBottom(false, false);
@@ -633,6 +653,95 @@ export function ChatStage({
   );
   const showOverlayRow = timelinePlan.overlayInsertIndex !== null;
   const showOptimisticUser = timelinePlan.showOptimisticUser;
+  const effectiveFlashNodeId = flashNodeId ?? localFlashNodeId;
+
+  const scrubberTurns = useMemo(
+    () =>
+      buildScrubberTurns({
+        visibleNodes: timelinePlan.visibleNodes,
+        memoriesByNodeId,
+        characterName,
+        personaName,
+        isStreaming: Boolean(isStreaming),
+        streamingTargetNodeId:
+          timelinePlan.continueTargetNodeId ?? streamEntry?.targetNodeId ?? null,
+        hasLiveOverlayRow: showOverlayRow,
+        optimisticUserText: showOptimisticUser
+          ? streamEntry?.optimisticUserText
+          : null,
+      }),
+    [
+      characterName,
+      isStreaming,
+      memoriesByNodeId,
+      personaName,
+      showOptimisticUser,
+      showOverlayRow,
+      streamEntry?.optimisticUserText,
+      streamEntry?.targetNodeId,
+      timelinePlan.continueTargetNodeId,
+      timelinePlan.visibleNodes,
+    ],
+  );
+
+  const handleJumpToScrubberTurn = useCallback(
+    (turn: ScrubberTurnItem) => {
+      autoFollowRef.current = false;
+      if (turn.anchorNodeId === LIVE_STREAM_ANCHOR_ID) {
+        scrollToBottom(true, false);
+        return;
+      }
+      const container = scrollRef.current;
+      if (!container) {
+        return;
+      }
+      let target: HTMLElement | null = null;
+      for (const candidate of container.querySelectorAll<HTMLElement>(
+        "[data-node-id]",
+      )) {
+        if (candidate.dataset.nodeId === turn.anchorNodeId) {
+          target = candidate;
+          break;
+        }
+      }
+      if (!target) {
+        return;
+      }
+      const isLastTurn = turn.turnIndex >= scrubberTurns.length;
+      if (!isLastTurn) {
+        setShowScrollBottom(true);
+      }
+      const reduced = window.matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
+      programmaticScrollRef.current = true;
+      if (typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({
+          block: "center",
+          behavior: reduced ? "auto" : "smooth",
+        });
+      }
+      window.requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+        if (scrollRef.current) {
+          prevScrollTopRef.current = scrollRef.current.scrollTop;
+        }
+      });
+
+      if (localFlashTimerRef.current !== null) {
+        window.clearTimeout(localFlashTimerRef.current);
+      }
+      setLocalFlashNodeId(null);
+      window.requestAnimationFrame(() => {
+        setLocalFlashNodeId(turn.anchorNodeId);
+        localFlashTimerRef.current = window.setTimeout(() => {
+          setLocalFlashNodeId(null);
+          localFlashTimerRef.current = null;
+        }, 1250);
+      });
+    },
+    [scrollToBottom, scrubberTurns.length],
+  );
 
   const canSend = hasConnectedProvider && Boolean(character) && Boolean(sessionId);
   const sendDisabledReason = !hasConnectedProvider
@@ -1053,7 +1162,16 @@ export function ChatStage({
 
       {/* Reading timeline scroll surface */}
       {/* Scrollable reading river with symmetric 24px top fade beneath header */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="oa-chat-scrubber-host relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {!isInitialLoading && !isError ? (
+          <TurnScrubber
+            key={sessionId ?? "none"}
+            turns={scrubberTurns}
+            scrollContainerRef={scrollRef}
+            serverOffsetMs={serverOffsetMs}
+            onJumpToTurn={handleJumpToScrubberTurn}
+          />
+        ) : null}
         <div
           aria-hidden="true"
           data-testid="chat-top-fade"
@@ -1122,7 +1240,7 @@ export function ChatStage({
                     isFirst={idx === 0}
                     isLast={isLastNode}
                     isActiveLeaf={isLastNode}
-                    isFlashing={flashNodeId === node.id}
+                    isFlashing={effectiveFlashNodeId === node.id}
                     showMarginNotes={showMarginNotes}
                     isStreamingSession={Boolean(isStreaming)}
                     continuingDelta={
