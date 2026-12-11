@@ -39,6 +39,7 @@ import {
   SegmentedControl,
 } from "../shared/Primitives.tsx";
 import { useDirtySaveGuard } from "../shared/useDirtySaveGuard.ts";
+import { useHasTabSwitched } from "../shared/useTabReveal.ts";
 import type { DirtyGuardHandler } from "../shell/WorkspaceShell.tsx";
 import {
   BLOCK_ROLE_LABELS,
@@ -254,6 +255,8 @@ function PresetEditFormBody({
       setExpectedVersion(latestVersion);
     }
   }, [conflictMessage, isCreate, isDirty, latestVersion]);
+
+  const hasTabSwitched = useHasTabSwitched(activeTab);
 
   const canSave =
     name.trim().length > 0 &&
@@ -586,7 +589,10 @@ function PresetEditFormBody({
               </p>
             </div>
           ) : activeTab === "blocks" ? (
-            <>
+            <div
+              key="preset-blocks-pane"
+              className={hasTabSwitched ? "oa-stage-enter" : undefined}
+            >
               <Collapsible.Root
                 open={settingsOpen}
                 onOpenChange={setSettingsOpen}
@@ -934,9 +940,13 @@ function PresetEditFormBody({
                   );
                 })}
               </ul>
-            </>
+            </div>
           ) : (
-            <div data-testid="preset-preview-pane" className="space-y-6 pt-1">
+            <div
+              key="preset-preview-pane"
+              data-testid="preset-preview-pane"
+              className={`${hasTabSwitched ? "oa-stage-enter " : ""}space-y-6 pt-1`}
+            >
               <div className="oa-tnum flex flex-wrap items-center gap-x-4 gap-y-1 text-oa-meta text-[var(--oa-ink-3)]">
                 <span>
                   启用段落：

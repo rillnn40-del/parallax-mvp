@@ -38,11 +38,14 @@ export interface PointerOffset {
 
 export interface LandingSceneProps {
   readonly reducedMotion: boolean;
+  readonly paused?: boolean;
   readonly pointer: RefObject<PointerOffset>;
   readonly charging: boolean;
   readonly hudDistance: RefObject<HTMLSpanElement | null>;
   readonly hudEnergy: RefObject<HTMLSpanElement | null>;
   readonly onContextLost: () => void;
+  readonly onContextRestored?: () => void;
+  readonly onFirstFrame?: () => void;
 }
 
 const CAMERA = {
@@ -513,17 +516,23 @@ function NebulaRig({
 
 export function LandingScene({
   reducedMotion,
+  paused = false,
   pointer,
   charging,
   hudDistance,
   hudEnergy,
   onContextLost,
+  onContextRestored,
+  onFirstFrame,
 }: LandingSceneProps) {
   return (
     <ViewportCanvas
       camera={CAMERA}
       continuous={!reducedMotion}
+      paused={paused}
       onContextLost={onContextLost}
+      onContextRestored={onContextRestored}
+      onFirstFrame={onFirstFrame}
       decorative
     >
       <NebulaRig

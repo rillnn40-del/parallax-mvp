@@ -77,6 +77,7 @@ import {
   TOOL_RETRIEVAL_ARM_TITLE,
 } from "../shared/copy.ts";
 import { parseNullableNumberPatch } from "../shared/numberDraft.ts";
+import { useHasTabSwitched } from "../shared/useTabReveal.ts";
 import {
   type DefaultThinkingPrefs,
   workspaceStorage,
@@ -1133,6 +1134,7 @@ export function ContextParamsView({
   const toast = useAppToast();
   const [internalTab, setInternalTab] = useState<ContextSubTab>("params");
   const currentTab: ContextSubTab = activeTab ?? internalTab;
+  const hasTabSwitched = useHasTabSwitched(currentTab);
   const handleTabChange = (next: ContextSubTab) => {
     setInternalTab(next);
     onTabChange?.(next);
@@ -1458,7 +1460,7 @@ export function ContextParamsView({
   return (
     <div
       data-testid="context-params-view"
-      className="flex h-full min-h-0 flex-col bg-[var(--oa-canvas)]"
+      className="oa-stage-enter flex h-full min-h-0 flex-col bg-[var(--oa-canvas)]"
     >
       <StageHeader
         left={
@@ -1543,8 +1545,11 @@ export function ContextParamsView({
             <>
               {/* Budget & Dual-Pool Allocation + Session Lore Preferences */}
               <div
+                data-testid="context-tab-pane-budget"
                 className={
-                  currentTab === "budget" ? "space-y-8" : "hidden"
+                  currentTab === "budget"
+                    ? `${hasTabSwitched ? "oa-stage-enter " : ""}space-y-8`
+                    : "hidden"
                 }
               >
               <section
@@ -2054,8 +2059,11 @@ export function ContextParamsView({
 
               {/* Current Turn Hit Breakdown & Compiled Preview */}
               <div
+                data-testid="context-tab-pane-preview"
                 className={
-                  currentTab === "preview" ? "space-y-8" : "hidden"
+                  currentTab === "preview"
+                    ? `${hasTabSwitched ? "oa-stage-enter " : ""}space-y-8`
+                    : "hidden"
                 }
               >
               {inspector && breakdown ? (
@@ -2485,7 +2493,16 @@ export function ContextParamsView({
               </div>
 
               {/* Per-Session Sampling Overrides (kept mounted to preserve unsaved drafts across tabs) */}
-              <div className={currentTab === "params" ? undefined : "hidden"}>
+              <div
+                data-testid="context-tab-pane-params"
+                className={
+                  currentTab === "params"
+                    ? hasTabSwitched
+                      ? "oa-stage-enter"
+                      : undefined
+                    : "hidden"
+                }
+              >
               {session ? (
                 <ContextParamsFormBody
                   key={`${session.id}:${String(reloadNonce)}`}

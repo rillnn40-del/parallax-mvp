@@ -35,6 +35,7 @@ import {
 } from "../shared/Primitives.tsx";
 import { useImeGuard } from "../shared/useImeGuard.ts";
 import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
+import { useHasTabSwitched } from "../shared/useTabReveal.ts";
 import { MODEL_SLOT_META, PROVIDER_KIND_LABELS } from "./useProviders.ts";
 
 const PROVIDER_TAB_OPTIONS = [
@@ -156,6 +157,8 @@ export function ProviderOverviewView({
   useEffect(() => {
     onProtocolFilterChange?.(protocolFilter);
   }, [onProtocolFilterChange, protocolFilter]);
+
+  const hasTabSwitched = useHasTabSwitched(currentTab);
 
   const handleTabScrollTopChange = useCallback(
     (scrollTop: number) => {
@@ -386,7 +389,11 @@ export function ProviderOverviewView({
             <>
               {/* Upper section: Five model slot bindings */}
               {currentTab === "slots" ? (
-              <section aria-label="五槽位模型绑定" className="space-y-3">
+              <section
+                key="provider-tab-slots"
+                aria-label="五槽位模型绑定"
+                className={`${hasTabSwitched ? "oa-stage-enter " : ""}space-y-3`}
+              >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
                     <h2 className="text-oa-lead font-medium text-[var(--oa-ink-1)]">
@@ -635,7 +642,11 @@ export function ProviderOverviewView({
               </section>
               ) : (
               /* Lower section: Provider endpoints list */
-              <section aria-label="模型端点清单" className="space-y-4">
+              <section
+                key="provider-tab-endpoints"
+                aria-label="模型端点清单"
+                className={`${hasTabSwitched ? "oa-stage-enter " : ""}space-y-4`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-oa-lead font-medium text-[var(--oa-ink-1)]">

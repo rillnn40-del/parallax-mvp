@@ -1,5 +1,7 @@
 import {
   createKeplerField,
+  generateKeplerBufferData,
+  type KeplerBufferData,
   type KeplerField,
   type KeplerLayer,
   type KeplerTint,
@@ -254,10 +256,32 @@ export const LANDING_PARTICLE_COUNT =
   DUST_LAYER.count +
   RING_SPECS.length * 5_200;
 
+const LANDING_SEED = 0x51f15e;
+const LANDING_LAYERS: readonly KeplerLayer[] = [
+  NUCLEUS_LAYER,
+  DISK_LAYER,
+  ...ringLayers(),
+  HALO_LAYER,
+  DUST_LAYER,
+];
+
+let cachedLandingBufferData: KeplerBufferData | null = null;
+
+function getLandingBufferData(): KeplerBufferData {
+  if (!cachedLandingBufferData) {
+    cachedLandingBufferData = generateKeplerBufferData(
+      LANDING_LAYERS,
+      LANDING_SEED,
+    );
+  }
+  return cachedLandingBufferData;
+}
+
 export function createLandingNebula(): KeplerField {
   return createKeplerField({
-    layers: [NUCLEUS_LAYER, DISK_LAYER, ...ringLayers(), HALO_LAYER, DUST_LAYER],
-    seed: 0x51f15e,
+    layers: LANDING_LAYERS,
+    seed: LANDING_SEED,
+    cachedData: getLandingBufferData(),
     kepler: 0.9,
     softening: 0.5,
     patternSpeed: 0.09,

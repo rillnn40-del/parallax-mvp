@@ -19,6 +19,7 @@ import {
   SegmentedControl,
   StageHeader,
 } from "../shared/Primitives.tsx";
+import { useHasTabSwitched } from "../shared/useTabReveal.ts";
 import { MemoryLedgerTab } from "./MemoryLedgerTab.tsx";
 import {
   type MemoryPhaseFilter,
@@ -144,6 +145,7 @@ export function MemoryStage({
     useState<MemoryPhaseFilter>(initialPhaseFilter);
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
   const [cosmosRetryKey, setCosmosRetryKey] = useState(0);
+  const hasTabSwitched = useHasTabSwitched(activeTab);
 
   useEffect(() => {
     onPhaseFilterChange?.(phaseFilter);
@@ -201,7 +203,7 @@ export function MemoryStage({
   return (
     <div
       data-testid="memory-stage"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      className="oa-stage-enter flex min-h-0 flex-1 flex-col overflow-hidden"
     >
       {/* Three-slot fixed grid header — consistent column width + visibility: hidden right slot for 0px shift */}
       <StageHeader
@@ -267,8 +269,9 @@ export function MemoryStage({
       {/* Sub-view 1: Immersive full-height 3D star map (zero vertical page scroll / zero scroll hijacking) */}
       {activeTab === "cosmos" ? (
         <div
+          key="memory-cosmos-pane"
           data-testid="memory-cosmos-pane"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          className={`${hasTabSwitched ? "oa-stage-enter " : ""}flex min-h-0 flex-1 flex-col overflow-hidden`}
         >
           {/* Compact non-overlapping eclipse phase filter bar */}
           <div className="shrink-0 px-5 pb-2.5 sm:px-8">
@@ -375,6 +378,8 @@ export function MemoryStage({
         </div>
       ) : (
         <MemoryLedgerTab
+          key="memory-ledger-pane"
+          animateEnter={hasTabSwitched}
           memories={memories}
           isInitialLoading={isMemoriesInitialLoading}
           isError={isMemoriesError}

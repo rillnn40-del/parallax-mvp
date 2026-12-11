@@ -1,9 +1,20 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight, Eye, EyeOff, Maximize2, Minimize2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { SpatialErrorBoundary } from "../memory-3d/viewport/SpatialErrorBoundary.tsx";
 import { usePrefersReducedMotion } from "../memory-3d/viewport/usePrefersReducedMotion.ts";
 import { LandingScene, type PointerOffset } from "./LandingScene.tsx";
+
+export interface LandingShowcaseProps {
+  /** `false` when kept alive behind `/app` to pause GPU rendering and global listeners. */
+  readonly active?: boolean;
+}
 
 const FOREGROUND_VISIBLE = "parallax-fade-enter opacity-100 translate-y-0";
 const FOREGROUND_HIDDEN =
@@ -49,7 +60,7 @@ function OrbitalSeal({ className = "size-[22px]" }: { readonly className?: strin
   );
 }
 
-export function LandingShowcase() {
+export function LandingShowcase({ active = true }: LandingShowcaseProps) {
   const navigate = useNavigate();
   const reducedMotion = usePrefersReducedMotion();
   const rootRef = useRef<HTMLElement | null>(null);
@@ -57,12 +68,51 @@ export function LandingShowcase() {
   const hudDistance = useRef<HTMLSpanElement | null>(null);
   const hudEnergy = useRef<HTMLSpanElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [fatalError, setFatalError] = useState(false);
+  const [firstFrameReady, setFirstFrameReady] = useState(false);
+  const [sceneRecoveryKey, setSceneRecoveryKey] = useState(0);
+  const [leaving, setLeaving] = useState(false);
   const [charging, setCharging] = useState(false);
   const [pureView, setPureView] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
+  // Sync keep-alive active transitions: release transient hover/fullscreen state on
+  // hide and auto-recover from any background WebGL context loss on return.
   useEffect(() => {
-    if (reducedMotion) {
+    if (!active) {
+      setCharging(false);
+      setLeaving(false);
+      if (
+        rootRef.current &&
+        document.fullscreenElement === rootRef.current
+      ) {
+        void document.exitFullscreen().catch(() => undefined);
+      }
+      return;
+    }
+    setLeaving(false);
+    if (contextLost && !fatalError) {
+      setContextLost(false);
+      setFirstFrameReady(false);
+      setSceneRecoveryKey((prev) => prev + 1);
+    }
+  }, [active, contextLost, fatalError]);
+
+  // Safety valve: if navigation is cancelled after clicking Enter, resume rendering.
+  useEffect(() => {
+    if (!leaving || !active) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLeaving(false);
+    }, 1500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [active, leaving]);
+
+  useEffect(() => {
+    if (!active || reducedMotion) {
       pointer.current = { x: 0, y: 0 };
       return;
     }
@@ -76,7 +126,7 @@ export function LandingShowcase() {
     return () => {
       window.removeEventListener("pointermove", handleMove);
     };
-  }, [reducedMotion]);
+  }, [active, reducedMotion]);
 
   useEffect(() => {
     const handleChange = () => {
@@ -89,7 +139,7 @@ export function LandingShowcase() {
   }, []);
 
   useEffect(() => {
-    if (pureView) {
+    if (!active || pureView) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -112,11 +162,47 @@ export function LandingShowcase() {
         return;
       }
       event.preventDefault();
+      setLeaving(true);
       void navigate({ to: "/app" });
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [navigate, pureView]);
+  }, [active, navigate, pureView]);
+
+  const handleEnterClick = useCallback((event: MouseEvent<HTMLAnchorElement>) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    setLeaving(true);
+  }, []);
+
+  const handleFirstFrame = useCallback(() => {
+    setFirstFrameReady(true);
+  }, []);
+
+  const handleContextLost = useCallback(() => {
+    setContextLost(true);
+    setFirstFrameReady(false);
+  }, []);
+
+  const handleContextRestored = useCallback(() => {
+    if (!fatalError) {
+      setContextLost(false);
+    }
+  }, [fatalError]);
+
+  const handleSceneError = useCallback(() => {
+    setFatalError(true);
+    setContextLost(true);
+    setFirstFrameReady(false);
+  }, []);
 
   const togglePureView = useCallback(() => {
     setPureView((prev) => {
@@ -143,27 +229,39 @@ export function LandingShowcase() {
   }, []);
 
   const foregroundClass = pureView ? FOREGROUND_HIDDEN : FOREGROUND_VISIBLE;
+  const scenePaused = !active || leaving;
 
   return (
     <main
       ref={rootRef}
       data-testid="landing-showcase"
-      className="relative flex h-dvh w-full flex-col justify-between overflow-hidden bg-[var(--oa-canvas)] text-[var(--oa-ink-1)] select-none"
+      data-scene-paused={scenePaused ? "true" : "false"}
+      className="relative flex h-dvh w-full flex-col justify-between overflow-hidden bg-[#0e0f16] text-[var(--oa-ink-1)] select-none"
     >
-      {/* Full-bleed interactive 3D particle canvas — center left 100% unobstructed */}
-      <div className="absolute inset-0">
+      {/* Full-bleed interactive 3D particle canvas — fades in once frame 1 is ready */}
+      <div
+        data-testid="landing-canvas-layer"
+        data-ready={firstFrameReady ? "true" : "false"}
+        className={`absolute inset-0 transition-opacity duration-[220ms] ease-[var(--motion-ease-main)] ${
+          firstFrameReady ? "opacity-100" : "opacity-0"
+        }`}
+      >
         {contextLost ? null : (
           <SpatialErrorBoundary
+            key={sceneRecoveryKey}
             fallback={null}
-            onError={() => setContextLost(true)}
+            onError={handleSceneError}
           >
             <LandingScene
               reducedMotion={reducedMotion}
+              paused={scenePaused}
               pointer={pointer}
               charging={charging}
               hudDistance={hudDistance}
               hudEnergy={hudEnergy}
-              onContextLost={() => setContextLost(true)}
+              onContextLost={handleContextLost}
+              onContextRestored={handleContextRestored}
+              onFirstFrame={handleFirstFrame}
             />
           </SpatialErrorBoundary>
         )}
@@ -268,7 +366,8 @@ export function LandingShowcase() {
           to="/app"
           data-testid="enter-workspace-cta"
           aria-keyshortcuts="Enter"
-          tabIndex={pureView ? -1 : undefined}
+          tabIndex={pureView || !active ? -1 : undefined}
+          onClick={handleEnterClick}
           onPointerEnter={() => setCharging(true)}
           onPointerLeave={() => setCharging(false)}
           onFocus={() => setCharging(true)}

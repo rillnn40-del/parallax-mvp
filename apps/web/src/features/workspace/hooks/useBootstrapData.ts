@@ -5,7 +5,7 @@ import type {
   SessionDetailDto,
   SessionMemoriesResponse,
 } from "@parallax/shared";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { type QueryClient, keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import {
   apiClient,
@@ -13,6 +13,71 @@ import {
   readApiJson,
 } from "../../../lib/api.ts";
 import { queryKeys } from "../../../lib/queryKeys.ts";
+
+export async function fetchBootstrap(): Promise<BootstrapResponse> {
+  const res = await apiClient.api.bootstrap.$get();
+  return readApiJson<BootstrapResponse>(res);
+}
+
+export async function fetchSessionDetail(
+  sessionId: string,
+): Promise<SessionDetailDto> {
+  const res = await apiClient.api.sessions[":id"].$get({
+    param: { id: sessionId },
+  });
+  return readApiJson<SessionDetailDto>(res);
+}
+
+export async function fetchSessionMemories(
+  sessionId: string,
+): Promise<SessionMemoriesResponse> {
+  const res = await apiClient.api.sessions[":id"].memories.$get({
+    param: { id: sessionId },
+  });
+  return readApiJson<SessionMemoriesResponse>(res);
+}
+
+/**
+ * Prefetches `/app` bootstrap data and the target session's detail + memories
+ * into TanStack Query cache (triggered on intent hover from `/` or route entry).
+ * Swallows transport errors so offline `/app` navigation still renders its own retry UI.
+ */
+export async function prefetchWorkspaceRouteData(
+  queryClient: QueryClient,
+  requestedSessionId?: string,
+): Promise<void> {
+  try {
+    const bootstrap = await queryClient.fetchQuery({
+      queryKey: queryKeys.bootstrap(),
+      queryFn: fetchBootstrap,
+      staleTime: 10_000,
+    });
+    const targetSessionId =
+      requestedSessionId &&
+      bootstrap.sessions.some((s) => s.id === requestedSessionId)
+        ? requestedSessionId
+        : [...bootstrap.sessions].sort(
+            (a, b) => b.updatedAtMs - a.updatedAtMs,
+          )[0]?.id;
+    if (!targetSessionId) {
+      return;
+    }
+    await Promise.allSettled([
+      queryClient.prefetchQuery({
+        queryKey: queryKeys.sessionDetail(targetSessionId),
+        queryFn: () => fetchSessionDetail(targetSessionId),
+        staleTime: 10_000,
+      }),
+      queryClient.prefetchQuery({
+        queryKey: queryKeys.sessionMemories(targetSessionId),
+        queryFn: () => fetchSessionMemories(targetSessionId),
+        staleTime: 10_000,
+      }),
+    ]);
+  } catch {
+    // Non-fatal: WorkspaceShell surfaces connectivity errors via bootstrapQuery.
+  }
+}
 
 export interface UseBootstrapDataOptions {
   readonly activeSessionId: string | null;
@@ -31,10 +96,7 @@ export function useBootstrapData({
   const bootstrapQuery = useQuery<BootstrapResponse>({
     queryKey: queryKeys.bootstrap(),
     placeholderData: keepPreviousData,
-    queryFn: async () => {
-      const res = await apiClient.api.bootstrap.$get();
-      return readApiJson<BootstrapResponse>(res);
-    },
+    queryFn: fetchBootstrap,
   });
 
   const sessionDetailQuery = useQuery<SessionDetailDto>({
@@ -45,10 +107,7 @@ export function useBootstrapData({
       if (!activeSessionId) {
         throw new Error("Missing active session ID");
       }
-      const res = await apiClient.api.sessions[":id"].$get({
-        param: { id: activeSessionId },
-      });
-      return readApiJson<SessionDetailDto>(res);
+      return fetchSessionDetail(activeSessionId);
     },
   });
 
@@ -60,10 +119,7 @@ export function useBootstrapData({
       if (!activeSessionId) {
         throw new Error("Missing active session ID");
       }
-      const res = await apiClient.api.sessions[":id"].memories.$get({
-        param: { id: activeSessionId },
-      });
-      return readApiJson<SessionMemoriesResponse>(res);
+      return fetchSessionMemories(activeSessionId);
     },
   });
 

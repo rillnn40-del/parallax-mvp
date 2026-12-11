@@ -85,6 +85,23 @@ export interface KeplerFieldOptions {
    * which keeps every particle visible regardless of draw order.
    */
   readonly depthTest?: boolean;
+  /**
+   * Optional pre-generated immutable CPU attribute buffers so recreating a
+   * field (e.g. after WebGL context recovery or StrictMode remount) skips
+   * recomputing tens of thousands of orbital elements on the main thread.
+   */
+  readonly cachedData?: KeplerBufferData;
+}
+
+export interface KeplerBufferData {
+  readonly count: number;
+  readonly positions: Float32Array;
+  readonly orbits: Float32Array;
+  readonly shapes: Float32Array;
+  readonly extras: Float32Array;
+  readonly seeds: Float32Array;
+  readonly tints: Float32Array;
+  readonly layerTraits: Float32Array;
 }
 
 export interface KeplerUniforms {
@@ -376,9 +393,12 @@ function orbitPosition(
   return [x * cn + tz * sn, ty, -x * sn + tz * cn];
 }
 
-export function createKeplerField(options: KeplerFieldOptions): KeplerField {
-  const random = mulberry32(options.seed);
-  const total = options.layers.reduce((sum, layer) => sum + layer.count, 0);
+export function generateKeplerBufferData(
+  layers: readonly KeplerLayer[],
+  seed: number,
+): KeplerBufferData {
+  const random = mulberry32(seed);
+  const total = layers.reduce((sum, layer) => sum + layer.count, 0);
 
   const positions = new Float32Array(total * 3);
   const orbits = new Float32Array(total * 4);
@@ -389,7 +409,7 @@ export function createKeplerField(options: KeplerFieldOptions): KeplerField {
   const layerTraits = new Float32Array(total * 2);
 
   let cursor = 0;
-  for (const layer of options.layers) {
+  for (const layer of layers) {
     const span = Math.max(1e-6, layer.radiusMax - layer.radiusMin);
     for (let i = 0; i < layer.count; i += 1) {
       const radius = sampleRadius(layer, random);
@@ -449,14 +469,30 @@ export function createKeplerField(options: KeplerFieldOptions): KeplerField {
     }
   }
 
+  return {
+    count: total,
+    positions,
+    orbits,
+    shapes,
+    extras,
+    seeds,
+    tints,
+    layerTraits,
+  };
+}
+
+export function createKeplerField(options: KeplerFieldOptions): KeplerField {
+  const data =
+    options.cachedData ?? generateKeplerBufferData(options.layers, options.seed);
+
   const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new BufferAttribute(positions, 3));
-  geometry.setAttribute("aOrbit", new BufferAttribute(orbits, 4));
-  geometry.setAttribute("aShape", new BufferAttribute(shapes, 4));
-  geometry.setAttribute("aExtra", new BufferAttribute(extras, 4));
-  geometry.setAttribute("aSeed", new BufferAttribute(seeds, 4));
-  geometry.setAttribute("aTint", new BufferAttribute(tints, 3));
-  geometry.setAttribute("aLayer", new BufferAttribute(layerTraits, 2));
+  geometry.setAttribute("position", new BufferAttribute(data.positions, 3));
+  geometry.setAttribute("aOrbit", new BufferAttribute(data.orbits, 4));
+  geometry.setAttribute("aShape", new BufferAttribute(data.shapes, 4));
+  geometry.setAttribute("aExtra", new BufferAttribute(data.extras, 4));
+  geometry.setAttribute("aSeed", new BufferAttribute(data.seeds, 4));
+  geometry.setAttribute("aTint", new BufferAttribute(data.tints, 3));
+  geometry.setAttribute("aLayer", new BufferAttribute(data.layerTraits, 2));
 
   const uniforms: KeplerUniforms = {
     uTime: { value: 0 },
@@ -502,7 +538,7 @@ export function createKeplerField(options: KeplerFieldOptions): KeplerField {
   return {
     points,
     uniforms,
-    count: total,
+    count: data.count,
     dispose: () => {
       geometry.dispose();
       material.dispose();

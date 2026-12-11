@@ -1,4 +1,4 @@
-import { Canvas, useThree } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef, type ReactNode } from "react";
 
 export interface ViewportCanvasProps {
@@ -11,7 +11,12 @@ export interface ViewportCanvasProps {
   };
   /** `false` renders on demand only, which is what reduced motion needs. */
   readonly continuous: boolean;
+  /** When `true`, suspends the R3F render loop (`frameloop="never"`) for zero off-screen GPU/CPU work. */
+  readonly paused?: boolean;
   readonly onContextLost: () => void;
+  readonly onContextRestored?: () => void;
+  /** Fires once after the first WebGL frame has been submitted, enabling fade-in over a quiet static backdrop. */
+  readonly onFirstFrame?: () => void;
   /** Decorative viewports are hidden from assistive tech. */
   readonly decorative?: boolean;
   readonly ariaLabel?: string;
@@ -25,47 +30,125 @@ const RENDERER_PROPS = {
 
 const DPR_RANGE: [number, number] = [1, 1.75];
 
-function ContextLossGuard({ onLost }: { readonly onLost: () => void }) {
+function ContextLossGuard({
+  onLost,
+  onRestored,
+}: {
+  readonly onLost: () => void;
+  readonly onRestored?: () => void;
+}) {
   const gl = useThree((state) => state.gl);
-  const callbackRef = useRef(onLost);
+  const lostRef = useRef(onLost);
+  const restoredRef = useRef(onRestored);
 
   useEffect(() => {
-    callbackRef.current = onLost;
+    lostRef.current = onLost;
   }, [onLost]);
+
+  useEffect(() => {
+    restoredRef.current = onRestored;
+  }, [onRestored]);
 
   useEffect(() => {
     const element = gl.domElement;
     const handleLost = (event: Event) => {
       event.preventDefault();
-      callbackRef.current();
+      lostRef.current();
+    };
+    const handleRestored = () => {
+      restoredRef.current?.();
     };
     element.addEventListener("webglcontextlost", handleLost);
+    element.addEventListener("webglcontextrestored", handleRestored);
     return () => {
       element.removeEventListener("webglcontextlost", handleLost);
+      element.removeEventListener("webglcontextrestored", handleRestored);
     };
   }, [gl]);
 
   return null;
 }
 
+function FirstFrameSignal({
+  onFirstFrame,
+}: {
+  readonly onFirstFrame?: () => void;
+}) {
+  const notifiedRef = useRef(false);
+  const callbackRef = useRef(onFirstFrame);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    callbackRef.current = onFirstFrame;
+  }, [onFirstFrame]);
+
+  useEffect(
+    () => () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    },
+    [],
+  );
+
+  useFrame(() => {
+    if (notifiedRef.current) {
+      return;
+    }
+    notifiedRef.current = true;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      callbackRef.current?.();
+    });
+  });
+
+  return null;
+}
+
+function ResumeInvalidator({
+  paused,
+  continuous,
+}: {
+  readonly paused: boolean;
+  readonly continuous: boolean;
+}) {
+  const invalidate = useThree((state) => state.invalidate);
+  const wasPausedRef = useRef(paused);
+
+  useEffect(() => {
+    if (wasPausedRef.current && !paused && !continuous) {
+      invalidate();
+    }
+    wasPausedRef.current = paused;
+  }, [continuous, invalidate, paused]);
+
+  return null;
+}
+
 /**
  * Shared WebGL host for both 3D zones: capped device pixel ratio, demand
- * rendering when motion is reduced, and an immediate bail-out when the GPU
- * context is lost.
+ * rendering when motion is reduced, optional off-screen pause (`frameloop="never"`),
+ * first-frame readiness signal, and WebGL context loss/restore guards.
  */
 export function ViewportCanvas({
   children,
   camera,
   continuous,
+  paused = false,
   onContextLost,
+  onContextRestored,
+  onFirstFrame,
   decorative = false,
   ariaLabel,
 }: ViewportCanvasProps) {
+  const frameloop = paused ? "never" : continuous ? "always" : "demand";
+
   return (
     <Canvas
       className="h-full w-full"
       dpr={DPR_RANGE}
-      frameloop={continuous ? "always" : "demand"}
+      frameloop={frameloop}
       camera={{
         fov: camera.fov,
         near: camera.near,
@@ -77,7 +160,12 @@ export function ViewportCanvas({
       role={decorative ? undefined : "img"}
       aria-label={decorative ? undefined : ariaLabel}
     >
-      <ContextLossGuard onLost={onContextLost} />
+      <ContextLossGuard
+        onLost={onContextLost}
+        onRestored={onContextRestored}
+      />
+      <FirstFrameSignal onFirstFrame={onFirstFrame} />
+      <ResumeInvalidator paused={paused} continuous={continuous} />
       {children}
     </Canvas>
   );

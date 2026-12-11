@@ -20,6 +20,19 @@ export interface SafeRpMarkdownProps {
 const VOICE_SEGMENT_RE =
   /(「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|"[^"\n]+"|（[^）\n]+）)/g;
 
+const PAIRED_STRAIGHT_QUOTES_RE = /"([^"\n]+)"/g;
+
+/**
+ * Converts paired ASCII straight quotes (`"..."`) to Chinese curly quotes
+ * (`“...”`) for display only without altering persisted message text.
+ */
+export function formatPairedStraightQuotes(text: string): string {
+  if (!text.includes('"')) {
+    return text;
+  }
+  return text.replace(PAIRED_STRAIGHT_QUOTES_RE, "“$1”");
+}
+
 const REMARK_PLUGINS: MarkdownOptions["remarkPlugins"] = [remarkGfm];
 
 const SANITIZE_SCHEMA = {
@@ -91,10 +104,40 @@ const safeMarkdownUrlTransform: UrlTransform = (url, key, node) => {
   return defaultUrlTransform(url);
 };
 
-function renderThreeVoiceText(text: string): ReactNode {
+function countUnpairedQuotesInText(text: string): number {
+  if (!text.includes('"')) {
+    return 0;
+  }
+  const stripped = text
+    .replace(VOICE_SEGMENT_RE, "")
+    .replace(PAIRED_STRAIGHT_QUOTES_RE, "");
+  let count = 0;
+  for (const ch of stripped) {
+    if (ch === '"') {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function renderThreeVoiceText(
+  text: string,
+  nextUnpairedQuote?: () => string,
+): ReactNode {
   if (text.length === 0) {
     return text;
   }
+
+  const replaceUnmatched = (slice: string): string => {
+    if (!slice.includes('"')) {
+      return slice;
+    }
+    const withPairs = formatPairedStraightQuotes(slice);
+    if (!nextUnpairedQuote || !withPairs.includes('"')) {
+      return withPairs;
+    }
+    return withPairs.replace(/"/g, () => nextUnpairedQuote());
+  };
 
   const parts: ReactNode[] = [];
   let lastIndex = 0;
@@ -107,7 +150,7 @@ function renderThreeVoiceText(text: string): ReactNode {
       continue;
     }
     if (start > lastIndex) {
-      parts.push(text.slice(lastIndex, start));
+      parts.push(replaceUnmatched(text.slice(lastIndex, start)));
     }
     const isThought = matched.startsWith("（");
     parts.push(
@@ -115,7 +158,7 @@ function renderThreeVoiceText(text: string): ReactNode {
         key={`v-${String(matchIndex)}-${String(start)}`}
         className={isThought ? "oa-voice-thought" : "oa-voice-dialogue"}
       >
-        {matched}
+        {formatPairedStraightQuotes(matched)}
       </span>,
     );
     lastIndex = start + matched.length;
@@ -123,17 +166,42 @@ function renderThreeVoiceText(text: string): ReactNode {
   }
 
   if (parts.length === 0) {
-    return text;
+    return replaceUnmatched(text);
   }
   if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
+    parts.push(replaceUnmatched(text.slice(lastIndex)));
   }
   return parts;
 }
 
 function mapVoiceChildren(children: ReactNode): ReactNode {
+  const list = Children.toArray(children);
+  let unpairedCount = 0;
+  for (const child of list) {
+    if (typeof child === "string") {
+      unpairedCount += countUnpairedQuotesInText(child);
+    }
+  }
+  let openQuote = true;
+  const nextUnpairedQuote =
+    unpairedCount >= 2 && unpairedCount % 2 === 0
+      ? () => {
+          const glyph = openQuote ? "“" : "”";
+          openQuote = !openQuote;
+          return glyph;
+        }
+      : undefined;
+
   return Children.map(children, (child) =>
-    typeof child === "string" ? renderThreeVoiceText(child) : child,
+    typeof child === "string"
+      ? renderThreeVoiceText(child, nextUnpairedQuote)
+      : child,
+  );
+}
+
+function mapInlineQuotes(children: ReactNode): ReactNode {
+  return Children.map(children, (child) =>
+    typeof child === "string" ? formatPairedStraightQuotes(child) : child,
   );
 }
 
@@ -144,10 +212,12 @@ const MARKDOWN_COMPONENTS: Components = {
     </p>
   ),
   em: ({ children }) => (
-    <em className="oa-voice-thought not-italic">{children}</em>
+    <em className="oa-voice-thought not-italic">{mapInlineQuotes(children)}</em>
   ),
   strong: ({ children }) => (
-    <strong className="font-medium text-[var(--oa-ink-1)]">{children}</strong>
+    <strong className="font-medium text-[var(--oa-ink-1)]">
+      {mapInlineQuotes(children)}
+    </strong>
   ),
   del: ({ children }) => (
     <del className="text-[var(--oa-ink-3)] line-through">{children}</del>

@@ -33,6 +33,7 @@ import {
 import { parseCommaList } from "../shared/numberDraft.ts";
 import { useDirtySaveGuard } from "../shared/useDirtySaveGuard.ts";
 import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
+import { useHasTabSwitched } from "../shared/useTabReveal.ts";
 import type { DirtyGuardHandler } from "../shell/WorkspaceShell.tsx";
 import type { CharacterMutationResult } from "./useCharacters.ts";
 
@@ -420,6 +421,8 @@ function CharacterEditFormBody({
     onRegisterDirtyGuard,
   });
 
+  const hasTabSwitched = useHasTabSwitched(activeTab);
+
   const showAvatar = Boolean(
     initialCharacter?.hasAvatar && initialCharacter.avatarUrl && !imgFailed,
   );
@@ -443,7 +446,10 @@ function CharacterEditFormBody({
       >
         <div className="oa-optical-col oa-col space-y-6">
           {activeTab === "basic" ? (
-            <>
+            <div
+              key="char-tab-basic"
+              className={`${hasTabSwitched ? "oa-stage-enter " : ""}space-y-6`}
+            >
               {/* Identity + optional 3:4 portrait preview */}
               <div className="flex flex-col gap-6 sm:flex-row sm:items-start">
                 <div className="w-28 shrink-0 sm:w-32">
@@ -592,9 +598,12 @@ function CharacterEditFormBody({
                   onChange={(e) => setScenario(e.target.value)}
                 />
               </div>
-            </>
+            </div>
           ) : activeTab === "greetings" ? (
-            <div className="space-y-6">
+            <div
+              key="char-tab-greetings"
+              className={`${hasTabSwitched ? "oa-stage-enter " : ""}space-y-6`}
+            >
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-oa-meta text-[var(--oa-ink-3)]">
                   <label htmlFor="char-first-mes-input">
@@ -692,7 +701,10 @@ function CharacterEditFormBody({
               </div>
             </div>
           ) : activeTab === "advanced" ? (
-            <div className="space-y-5">
+            <div
+              key="char-tab-advanced"
+              className={`${hasTabSwitched ? "oa-stage-enter " : ""}space-y-5`}
+            >
               <div>
                 <label
                   htmlFor="char-sys-prompt-input"
@@ -758,7 +770,10 @@ function CharacterEditFormBody({
               </div>
             </div>
           ) : (
-            <div className="space-y-4">
+            <div
+              key="char-tab-lorebooks"
+              className={`${hasTabSwitched ? "oa-stage-enter " : ""}space-y-4`}
+            >
               {isCreate || !initialCharacter ? (
                 <p className="py-10 text-center text-oa-ctl text-[var(--oa-ink-3)]">
                   请先保存新建角色，之后即可为其绑定或创建专属世界书。

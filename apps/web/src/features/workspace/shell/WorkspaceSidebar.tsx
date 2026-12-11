@@ -36,7 +36,9 @@ import { RelativeTimestamp } from "../chat/RelativeTimestamp.tsx";
 import { ActionTooltip } from "../shared/ActionTooltip.tsx";
 import { KeplerMark } from "../shared/Motifs.tsx";
 import { SegmentedControl } from "../shared/Primitives.tsx";
+import { buildSessionDisplayMetaMap } from "../shared/sessionLabel.ts";
 import { useImeDebouncedSearch, useImeGuard } from "../shared/useImeGuard.ts";
+import { useHasTabSwitched } from "../shared/useTabReveal.ts";
 
 export interface WorkspaceSidebarProps {
   readonly railTab: RailTab;
@@ -98,8 +100,8 @@ interface SessionRowProps {
   readonly onExport: (format: SessionExportFormat) => void;
   readonly onDelete: () => void;
   readonly displayTitle?: string;
+  readonly cleanTitle?: string;
   readonly serverOffsetMs?: number;
-  readonly showRelativeTime?: boolean;
   readonly subtitle?: string;
 }
 
@@ -120,11 +122,12 @@ function SessionRow({
   onExport,
   onDelete,
   displayTitle,
+  cleanTitle,
   serverOffsetMs = 0,
-  showRelativeTime = false,
   subtitle,
 }: SessionRowProps) {
-  const shownTitle = displayTitle ?? session.title;
+  const resolvedCleanTitle = cleanTitle ?? session.title;
+  const shownTitle = displayTitle ?? resolvedCleanTitle;
   const ime = useImeGuard();
 
   if (isEditing) {
@@ -196,7 +199,11 @@ function SessionRow({
         ) : null}
         <span
           className="min-w-0 flex-1 truncate"
-          title={`${session.title} · ${String(session.messageCount)} 条消息`}
+          title={
+            session.loopCount > 0
+              ? `${resolvedCleanTitle} · 轮回 ${String(session.loopCount)} · ${String(session.messageCount)} 条消息`
+              : `${resolvedCleanTitle} · ${String(session.messageCount)} 条消息`
+          }
         >
           {shownTitle}
           {subtitle ? (
@@ -205,22 +212,12 @@ function SessionRow({
             </span>
           ) : null}
         </span>
-        {session.loopCount > 0 ? (
-          <span className="oa-tnum shrink-0 text-oa-micro text-[var(--oa-gold)]">
-            轮回{String(session.loopCount)}
-          </span>
-        ) : showRelativeTime ? (
-          <span className="oa-tnum shrink-0 text-oa-micro text-[var(--oa-ink-3)]">
-            <RelativeTimestamp
-              targetMs={session.updatedAtMs}
-              serverOffsetMs={serverOffsetMs}
-            />
-          </span>
-        ) : (
-          <span className="oa-tnum shrink-0 text-oa-micro text-[var(--oa-ink-3)]">
-            {String(session.messageCount)}
-          </span>
-        )}
+        <span className="oa-tnum shrink-0 text-oa-micro text-[var(--oa-ink-4)]">
+          <RelativeTimestamp
+            targetMs={session.updatedAtMs}
+            serverOffsetMs={serverOffsetMs}
+          />
+        </span>
       </button>
 
       <Menu.Root>
@@ -324,6 +321,7 @@ export function WorkspaceSidebar({
   const search = useImeDebouncedSearch("", 120);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
+  const hasRailSwitched = useHasTabSwitched(railTab);
 
   const charById = useMemo(() => {
     const map = new Map<string, CharacterDto>();
@@ -332,6 +330,14 @@ export function WorkspaceSidebar({
     }
     return map;
   }, [characters]);
+
+  const sessionMetaById = useMemo(() => {
+    const nameById = new Map<string, string>();
+    for (const ch of characters) {
+      nameById.set(ch.id, ch.name);
+    }
+    return buildSessionDisplayMetaMap(sessions, nameById);
+  }, [characters, sessions]);
 
   const pinnedSet = useMemo(
     () => new Set(pinnedSessionIds),
@@ -465,8 +471,9 @@ export function WorkspaceSidebar({
       {/* Tab A: Conversations */}
       {railTab === "chats" ? (
         <div
+          key="rail-pane-chats"
           data-testid="rail-pane-chats"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          className={`${hasRailSwitched ? "oa-stage-enter " : ""}flex min-h-0 flex-1 flex-col overflow-hidden`}
         >
           <div className="mx-0.5 mb-3.5 flex shrink-0 items-center gap-1.5">
             <label className="flex min-w-0 flex-1 items-center gap-2 rounded-[var(--oa-r-ctl)] bg-transparent px-2 py-1.5 transition-[background-color] duration-[140ms] hover:bg-[var(--oa-fill-soft)] focus-within:bg-[var(--oa-fill-soft)]">
@@ -518,38 +525,44 @@ export function WorkspaceSidebar({
                   置顶
                 </div>
                 <ul className="flex flex-col gap-0.5">
-                  {pinnedSessions.map((session) => (
-                    <SessionRow
-                      key={session.id}
-                      session={session}
-                      subtitle={charById.get(session.characterId)?.name}
-                      isCurrentPage={
-                        isViewingChat && session.id === activeSessionId
-                      }
-                      isBackgroundActive={
-                        !isViewingChat && session.id === activeSessionId
-                      }
-                      isPinned
-                      isStreaming={streamingSessionIds.has(session.id)}
-                      isEditing={editingSessionId === session.id}
-                      editDraft={editDraft}
-                      onEditDraftChange={setEditDraft}
-                      onStartEdit={() => {
-                        setEditingSessionId(session.id);
-                        setEditDraft(session.title);
-                      }}
-                      onCommitEdit={() => {
-                        void commitRename(session);
-                      }}
-                      onCancelEdit={() => setEditingSessionId(null)}
-                      onSelect={() => onSelectSession(session.id)}
-                      onTogglePin={() => onTogglePin(session.id)}
-                      onExport={(fmt) =>
-                        onExportSession(session.id, fmt, session.title)
-                      }
-                      onDelete={() => onRequestDeleteSession(session)}
-                    />
-                  ))}
+                  {pinnedSessions.map((session) => {
+                    const meta = sessionMetaById.get(session.id);
+                    return (
+                      <SessionRow
+                        key={session.id}
+                        session={session}
+                        displayTitle={meta?.sidebarTitle}
+                        cleanTitle={meta?.cleanTitle}
+                        serverOffsetMs={serverOffsetMs}
+                        subtitle={charById.get(session.characterId)?.name}
+                        isCurrentPage={
+                          isViewingChat && session.id === activeSessionId
+                        }
+                        isBackgroundActive={
+                          !isViewingChat && session.id === activeSessionId
+                        }
+                        isPinned
+                        isStreaming={streamingSessionIds.has(session.id)}
+                        isEditing={editingSessionId === session.id}
+                        editDraft={editDraft}
+                        onEditDraftChange={setEditDraft}
+                        onStartEdit={() => {
+                          setEditingSessionId(session.id);
+                          setEditDraft(session.title);
+                        }}
+                        onCommitEdit={() => {
+                          void commitRename(session);
+                        }}
+                        onCancelEdit={() => setEditingSessionId(null)}
+                        onSelect={() => onSelectSession(session.id)}
+                        onTogglePin={() => onTogglePin(session.id)}
+                        onExport={(fmt) =>
+                          onExportSession(session.id, fmt, session.title)
+                        }
+                        onDelete={() => onRequestDeleteSession(session)}
+                      />
+                    );
+                  })}
                 </ul>
               </div>
             ) : null}
@@ -607,69 +620,53 @@ export function WorkspaceSidebar({
                       </div>
                       {isExpanded ? (
                         <ul className="flex flex-col gap-0.5 py-0.5 pl-6">
-                          {(() => {
-                            const chronologicalOrder = new Map<string, number>();
-                            [...group.sessions]
-                              .sort((a, b) => a.createdAtMs - b.createdAtMs)
-                              .forEach((item, index) => {
-                                chronologicalOrder.set(item.id, index + 1);
-                              });
-                            const trimmedGroupName = group.name.trim();
-                            return group.sessions.map((session) => {
-                              const isUnrenamedDuplicate =
-                                session.title.trim() === trimmedGroupName;
-                              const archiveIndex =
-                                chronologicalOrder.get(session.id) ?? 1;
-                              return (
-                                <SessionRow
-                                  key={session.id}
-                                  session={session}
-                                  displayTitle={
-                                    isUnrenamedDuplicate
-                                      ? `存档 ${String(archiveIndex)}`
-                                      : session.title
-                                  }
-                                  serverOffsetMs={serverOffsetMs}
-                                  showRelativeTime={isUnrenamedDuplicate}
-                                  isCurrentPage={
-                                    isViewingChat &&
-                                    session.id === activeSessionId
-                                  }
-                                  isBackgroundActive={
-                                    !isViewingChat &&
-                                    session.id === activeSessionId
-                                  }
-                                  isPinned={false}
-                                  isStreaming={streamingSessionIds.has(
+                          {group.sessions.map((session) => {
+                            const meta = sessionMetaById.get(session.id);
+                            return (
+                              <SessionRow
+                                key={session.id}
+                                session={session}
+                                displayTitle={meta?.sidebarTitle}
+                                cleanTitle={meta?.cleanTitle}
+                                serverOffsetMs={serverOffsetMs}
+                                isCurrentPage={
+                                  isViewingChat &&
+                                  session.id === activeSessionId
+                                }
+                                isBackgroundActive={
+                                  !isViewingChat &&
+                                  session.id === activeSessionId
+                                }
+                                isPinned={false}
+                                isStreaming={streamingSessionIds.has(
+                                  session.id,
+                                )}
+                                isEditing={editingSessionId === session.id}
+                                editDraft={editDraft}
+                                onEditDraftChange={setEditDraft}
+                                onStartEdit={() => {
+                                  setEditingSessionId(session.id);
+                                  setEditDraft(session.title);
+                                }}
+                                onCommitEdit={() => {
+                                  void commitRename(session);
+                                }}
+                                onCancelEdit={() => setEditingSessionId(null)}
+                                onSelect={() => onSelectSession(session.id)}
+                                onTogglePin={() => onTogglePin(session.id)}
+                                onExport={(fmt) =>
+                                  onExportSession(
                                     session.id,
-                                  )}
-                                  isEditing={editingSessionId === session.id}
-                                  editDraft={editDraft}
-                                  onEditDraftChange={setEditDraft}
-                                  onStartEdit={() => {
-                                    setEditingSessionId(session.id);
-                                    setEditDraft(session.title);
-                                  }}
-                                  onCommitEdit={() => {
-                                    void commitRename(session);
-                                  }}
-                                  onCancelEdit={() => setEditingSessionId(null)}
-                                  onSelect={() => onSelectSession(session.id)}
-                                  onTogglePin={() => onTogglePin(session.id)}
-                                  onExport={(fmt) =>
-                                    onExportSession(
-                                      session.id,
-                                      fmt,
-                                      session.title,
-                                    )
-                                  }
-                                  onDelete={() =>
-                                    onRequestDeleteSession(session)
-                                  }
-                                />
-                              );
-                            });
-                          })()}
+                                    fmt,
+                                    session.title,
+                                  )
+                                }
+                                onDelete={() =>
+                                  onRequestDeleteSession(session)
+                                }
+                              />
+                            );
+                          })}
                         </ul>
                       ) : null}
                     </div>
@@ -688,9 +685,10 @@ export function WorkspaceSidebar({
       ) : (
         /* Tab B: Studio */
         <nav
+          key="rail-pane-studio"
           aria-label="工坊导航"
           data-testid="rail-pane-studio"
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-0.5"
+          className={`${hasRailSwitched ? "oa-stage-enter " : ""}flex min-h-0 flex-1 flex-col overflow-y-auto pr-0.5`}
         >
           {activeView !== "chat" && activeSession ? (
             <button
@@ -701,7 +699,9 @@ export function WorkspaceSidebar({
             >
               <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">
-                回到对话 · {activeSession.title}
+                回到对话 ·{" "}
+                {sessionMetaById.get(activeSession.id)?.cleanTitle ??
+                  activeSession.title}
               </span>
               {streamingSessionIds.has(activeSession.id) ? (
                 <span

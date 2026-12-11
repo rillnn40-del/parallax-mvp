@@ -39,6 +39,7 @@ export interface MemoryLedgerTabProps {
   readonly onCreateMemory: () => void;
   readonly onEditMemory: (memoryId: string) => void;
   readonly onJumpToSourceNode: (nodeId: string) => void;
+  readonly animateEnter?: boolean;
 }
 
 export function MemoryLedgerTab({
@@ -60,6 +61,7 @@ export function MemoryLedgerTab({
   onCreateMemory,
   onEditMemory,
   onJumpToSourceNode,
+  animateEnter = true,
 }: MemoryLedgerTabProps) {
   const search = useImeDebouncedSearch(initialQuery, 120);
   const [showSuperseded, setShowSuperseded] = useState(initialShowSuperseded);
@@ -148,7 +150,7 @@ export function MemoryLedgerTab({
       ref={scrollRef}
       data-testid="memory-ledger-tab"
       onScroll={handleScroll}
-      className="oa-stage-enter min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-14 sm:px-8"
+      className={`${animateEnter ? "oa-stage-enter " : ""}min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-14 sm:px-8`}
     >
       <div className="oa-optical-col oa-col">
         {/* Search dock + eclipse phase filter pills */}

@@ -291,7 +291,7 @@ export function ComposerDock({
       <div className="oa-optical-col oa-col">
         <div
           data-testid="composer-dock"
-          className="rounded-[var(--oa-r-dock)] border border-[var(--oa-line-whisper)] bg-[var(--oa-lift)] px-4 pt-3 pb-2.5 transition-[border-color] duration-[140ms] ease-[var(--motion-ease-default)] focus-within:border-[var(--oa-line-hover)]"
+          className="rounded-[var(--oa-r-dock)] border border-[var(--oa-line-whisper)] bg-[var(--oa-lift)] px-4 pt-3 pb-2.5 shadow-[var(--oa-shadow-dock)] transition-[border-color] duration-[140ms] ease-[var(--motion-ease-default)] focus-within:border-[var(--oa-line-hover)]"
         >
           {directorOpen ? (
             <div className="mb-2.5 flex items-center gap-2 border-b border-[var(--oa-rule)] pb-2">
@@ -342,7 +342,7 @@ export function ComposerDock({
             aria-label={`写给 ${characterName} 的回应`}
             placeholder={
               canSend
-                ? `回应 ${characterName}…（Enter 发送，Shift+Enter 换行）`
+                ? `回应 ${characterName}…`
                 : (disabledReason ?? "请先连接模型端点后再开始对话")
             }
             onChange={(e) => updateDraft(e.target.value)}
@@ -428,32 +428,42 @@ export function ComposerDock({
               </ActionTooltip>
             </div>
 
-            {/* Right primary send / in-place stop button */}
-            {isStreaming ? (
-              <ActionTooltip
-                tooltip="停止生成并保留已有正文"
-                aria-label="停止生成"
-                data-testid="composer-stop-btn"
-                onClick={onStop}
-                className="inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-[var(--oa-line-hover)] bg-[var(--oa-fill-strong)] text-[var(--oa-ink-1)] transition-[background-color,transform] duration-[120ms] hover:bg-[var(--oa-danger-soft)] hover:text-[var(--oa-danger)] active:scale-[0.97]"
-              >
-                <Square className="size-3.5 fill-current" aria-hidden="true" />
-              </ActionTooltip>
-            ) : (
-              <ActionTooltip
-                tooltip="发送 (Enter)"
-                disabled={effectiveSendDisabled}
-                disabledReason={effectiveSendReason}
-                aria-label="发送消息"
-                data-testid="composer-send-btn"
-                onClick={() => {
-                  void handleSubmit();
-                }}
-                className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--oa-btn-bg)] text-[var(--oa-btn-fg)] transition-[background-color,transform,opacity] duration-[120ms] hover:bg-[var(--oa-btn-bg-hover)] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                <ArrowUp className="size-4 stroke-[2.2]" aria-hidden="true" />
-              </ActionTooltip>
-            )}
+            {/* Right shortcut hint + primary send / in-place stop button */}
+            <div className="flex items-center gap-3">
+              {!isStreaming ? (
+                <span
+                  data-testid="composer-shortcut-hint"
+                  className="hidden text-oa-micro text-[var(--oa-ink-4)] sm:inline"
+                >
+                  Enter 发送 · Shift+Enter 换行
+                </span>
+              ) : null}
+              {isStreaming ? (
+                <ActionTooltip
+                  tooltip="停止生成并保留已有正文"
+                  aria-label="停止生成"
+                  data-testid="composer-stop-btn"
+                  onClick={onStop}
+                  className="inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-[var(--oa-line-hover)] bg-[var(--oa-fill-strong)] text-[var(--oa-ink-1)] transition-[background-color,transform] duration-[120ms] hover:bg-[var(--oa-danger-soft)] hover:text-[var(--oa-danger)] active:scale-[0.97]"
+                >
+                  <Square className="size-3.5 fill-current" aria-hidden="true" />
+                </ActionTooltip>
+              ) : (
+                <ActionTooltip
+                  tooltip="发送 (Enter)"
+                  disabled={effectiveSendDisabled}
+                  disabledReason={effectiveSendReason}
+                  aria-label="发送消息"
+                  data-testid="composer-send-btn"
+                  onClick={() => {
+                    void handleSubmit();
+                  }}
+                  className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-[var(--oa-btn-bg)] text-[var(--oa-btn-fg)] transition-[background-color,transform,opacity] duration-[120ms] hover:bg-[var(--oa-btn-bg-hover)] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ArrowUp className="size-4 stroke-[2.2]" aria-hidden="true" />
+                </ActionTooltip>
+              )}
+            </div>
           </div>
         </div>
       </div>

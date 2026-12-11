@@ -19,6 +19,24 @@ describe("formatCalibratedRelativeTime", () => {
     // Client clock lags server by 10 seconds -> never renders negative "-10s"
     expect(formatCalibratedRelativeTime(1_010_000, 1_000_000, 0)).toBe("刚刚");
     expect(formatCalibratedRelativeTime(1_000_000, 1_025_000, 0)).toBe("25s");
+
+    const hourMs = 3_600_000;
+    const baseNow = 100 * hourMs;
+    expect(formatCalibratedRelativeTime(baseNow - 23 * hourMs, baseNow, 0)).toBe(
+      "23h",
+    );
+    expect(formatCalibratedRelativeTime(baseNow - 24 * hourMs, baseNow, 0)).toBe(
+      "昨天",
+    );
+    expect(formatCalibratedRelativeTime(baseNow - 47 * hourMs, baseNow, 0)).toBe(
+      "昨天",
+    );
+    expect(formatCalibratedRelativeTime(baseNow - 59 * hourMs, baseNow, 0)).toBe(
+      "2 天前",
+    );
+    expect(formatCalibratedRelativeTime(baseNow - 72 * hourMs, baseNow, 0)).toBe(
+      "3 天前",
+    );
   });
 });
 

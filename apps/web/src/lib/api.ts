@@ -363,5 +363,12 @@ export function formatCalibratedRelativeTime(
     return `${String(minutes)}m`;
   }
   const hours = Math.floor(minutes / 60);
-  return `${String(hours)}h`;
+  if (hours < 24) {
+    return `${String(hours)}h`;
+  }
+  const days = Math.floor(hours / 24);
+  if (days === 1) {
+    return "昨天";
+  }
+  return `${String(days)} 天前`;
 }

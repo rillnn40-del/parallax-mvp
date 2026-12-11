@@ -15,10 +15,12 @@ import {
   ArrowUpRight,
   BookOpen,
   Check,
-  ChevronDown,
   ChevronRight,
+  Gauge,
   MoreHorizontal,
   RotateCcw,
+  ScanSearch,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import {
@@ -50,6 +52,7 @@ import {
   getReasoningEffortPillLabel,
   getToolRetrievalArmPillLabel,
 } from "../shared/copy.ts";
+import { dedupeSessionTitle } from "../shared/sessionLabel.ts";
 import { useRestoreScroll } from "../shared/useRestoreScroll.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
 import { SafeRpMarkdown } from "./SafeRpMarkdown.tsx";
@@ -70,6 +73,7 @@ function extractFirstSentence(text: string): string {
 export interface ChatStageProps {
   readonly sessionId: string | null;
   readonly sessionDetail: SessionDetailDto | undefined;
+  readonly sessionArchiveLabel?: string | null;
   readonly isInitialLoading: boolean;
   readonly isError: boolean;
   readonly errorMessage?: string;
@@ -138,6 +142,7 @@ const EMPTY_ANCESTRY: readonly MessageNodeDto[] = [];
 export function ChatStage({
   sessionId,
   sessionDetail,
+  sessionArchiveLabel = null,
   isInitialLoading,
   isError,
   errorMessage,
@@ -246,12 +251,12 @@ export function ChatStage({
       ? "正在保存检索方式…"
       : "当前暂不可调整检索方式";
   const makeHeaderPillClass = (disabled: boolean, active: boolean) =>
-    `hidden h-8 shrink-0 items-center justify-between gap-1.5 rounded-[var(--oa-r-ctl)] border px-2.5 text-oa-ctl transition-[background-color,border-color,color,opacity] duration-[140ms] md:inline-flex ${
+    `hidden h-8 shrink-0 items-center gap-1.5 rounded-[var(--oa-r-ctl)] px-2.5 text-oa-ctl transition-[background-color,color,opacity] duration-[140ms] md:inline-flex ${
       disabled
-        ? "cursor-not-allowed border-[var(--oa-line-soft)] text-[var(--oa-ink-3)] opacity-45"
+        ? "cursor-not-allowed text-[var(--oa-ink-3)] opacity-45"
         : active
-          ? "border-[var(--oa-gold-line)] bg-[var(--oa-gold-soft)] text-[var(--oa-gold)] hover:bg-[rgba(214,184,138,0.16)]"
-          : "border-[var(--oa-line-soft)] text-[var(--oa-ink-2)] hover:border-[var(--oa-line)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
+          ? "bg-[var(--oa-fill-soft)] text-[var(--oa-ink-1)] hover:bg-[var(--oa-fill)]"
+          : "text-[var(--oa-ink-2)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
     }`;
   const reasoningPillClass = makeHeaderPillClass(
     reasoningDisabled,
@@ -657,7 +662,10 @@ export function ChatStage({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-oa-title leading-[1.3] font-medium tracking-[-0.01em] text-[var(--oa-ink-1)]">
-                  {sessionDetail?.session.title ?? characterName}
+                  {sessionDetail
+                    ? dedupeSessionTitle(sessionDetail.session.title) ||
+                      characterName
+                    : characterName}
                 </h1>
                 {sessionDetail && sessionDetail.session.loopCount > 0 ? (
                   <span className="oa-tnum shrink-0 rounded-full border border-[var(--oa-gold-line)] bg-[var(--oa-gold-soft)] px-2.5 py-0.5 text-oa-meta text-[var(--oa-gold)]">
@@ -683,7 +691,10 @@ export function ChatStage({
                 onClick={onOpenPersonaPicker}
                 className="mt-0.5 inline-flex max-w-full items-center gap-0.5 text-oa-ctl leading-[1.35] text-[var(--oa-ink-3)] transition-colors duration-[140ms] hover:text-[var(--oa-gold)]"
               >
-                <span className="truncate">扮演 {personaName}</span>
+                <span className="truncate">
+                  {sessionArchiveLabel ? `${sessionArchiveLabel} · ` : ""}扮演{" "}
+                  {personaName}
+                </span>
                 <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
               </button>
             </div>
@@ -694,7 +705,7 @@ export function ChatStage({
             data-testid="chat-header-controls"
             className="flex shrink-0 items-center gap-1.5"
           >
-            {/* Fixed-width reasoning depth quick pill (0px shift across labels; collapses into overflow menu <768px) */}
+            {/* Fixed-width reasoning depth quick button (0px shift across labels; collapses into overflow menu <768px) */}
             {reasoningDisabled ? (
               <ActionTooltip
                 disabled
@@ -703,28 +714,33 @@ export function ChatStage({
                 data-testid="chat-reasoning-pill"
                 className={reasoningPillClass}
               >
-                <span className="inline-block w-[4.25em] truncate text-left">
-                  {reasoningLabel}
-                </span>
-                <ChevronDown
-                  className="size-3.5 shrink-0 opacity-70"
+                <Gauge
+                  className="size-3.5 shrink-0 text-[var(--oa-ink-3)]"
                   aria-hidden="true"
                 />
+                <span className="inline-block w-[4em] truncate text-left">
+                  {reasoningLabel}
+                </span>
               </ActionTooltip>
             ) : (
               <Menu.Root>
                 <Menu.Trigger
                   data-testid="chat-reasoning-pill"
+                  title={REASONING_EFFORT_TITLE}
                   aria-label={`${REASONING_EFFORT_TITLE}：${reasoningLabel}`}
                   className={reasoningPillClass}
                 >
-                  <span className="inline-block w-[4.25em] truncate text-left">
-                    {reasoningLabel}
-                  </span>
-                  <ChevronDown
-                    className="size-3.5 shrink-0 opacity-70"
+                  <Gauge
+                    className={`size-3.5 shrink-0 ${
+                      hasReasoningOverride
+                        ? "text-[var(--oa-gold)]"
+                        : "text-[var(--oa-ink-3)]"
+                    }`}
                     aria-hidden="true"
                   />
+                  <span className="inline-block w-[4em] truncate text-left">
+                    {reasoningLabel}
+                  </span>
                 </Menu.Trigger>
                 <Menu.Portal>
                   <Menu.Positioner
@@ -776,7 +792,7 @@ export function ChatStage({
               </Menu.Root>
             )}
 
-            {/* Fixed-width retrieval arm quick pill (0px shift across labels; collapses into overflow menu <768px) */}
+            {/* Fixed-width retrieval arm quick button (0px shift across labels; collapses into overflow menu <768px) */}
             {retrievalDisabled ? (
               <ActionTooltip
                 disabled
@@ -785,28 +801,33 @@ export function ChatStage({
                 data-testid="chat-retrieval-pill"
                 className={retrievalPillClass}
               >
-                <span className="inline-block w-[4.5em] truncate text-left">
-                  {retrievalLabel}
-                </span>
-                <ChevronDown
-                  className="size-3.5 shrink-0 opacity-70"
+                <ScanSearch
+                  className="size-3.5 shrink-0 text-[var(--oa-ink-3)]"
                   aria-hidden="true"
                 />
+                <span className="inline-block w-[4em] truncate text-left">
+                  {retrievalLabel}
+                </span>
               </ActionTooltip>
             ) : (
               <Menu.Root>
                 <Menu.Trigger
                   data-testid="chat-retrieval-pill"
+                  title={TOOL_RETRIEVAL_ARM_TITLE}
                   aria-label={`${TOOL_RETRIEVAL_ARM_TITLE}：${retrievalLabel}`}
                   className={retrievalPillClass}
                 >
-                  <span className="inline-block w-[4.5em] truncate text-left">
-                    {retrievalLabel}
-                  </span>
-                  <ChevronDown
-                    className="size-3.5 shrink-0 opacity-70"
+                  <ScanSearch
+                    className={`size-3.5 shrink-0 ${
+                      hasRetrievalOverride
+                        ? "text-[var(--oa-gold)]"
+                        : "text-[var(--oa-ink-3)]"
+                    }`}
                     aria-hidden="true"
                   />
+                  <span className="inline-block w-[4em] truncate text-left">
+                    {retrievalLabel}
+                  </span>
                 </Menu.Trigger>
                 <Menu.Portal>
                   <Menu.Positioner
@@ -874,11 +895,18 @@ export function ChatStage({
               onClick={onToggleMarginNotes}
               className={`hidden h-8 shrink-0 items-center gap-1.5 rounded-[var(--oa-r-ctl)] px-2.5 text-oa-ctl transition-[background-color,color] duration-[140ms] sm:inline-flex ${
                 showMarginNotes
-                  ? "bg-[var(--oa-fill)] text-[var(--oa-gold)]"
-                  : "text-[var(--oa-ink-3)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
+                  ? "bg-[var(--oa-fill-soft)] text-[var(--oa-ink-1)] hover:bg-[var(--oa-fill)]"
+                  : "text-[var(--oa-ink-2)] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)]"
               }`}
             >
-              <EclipseGlyph phase="belief" className="size-3.5" />
+              <EclipseGlyph
+                phase="belief"
+                className={`size-3.5 shrink-0 ${
+                  showMarginNotes
+                    ? "text-[var(--oa-gold)]"
+                    : "text-[var(--oa-ink-3)]"
+                }`}
+              />
               <span>边注</span>
             </ActionTooltip>
 
@@ -886,9 +914,13 @@ export function ChatStage({
               type="button"
               data-testid="chat-context-btn"
               onClick={onOpenContext}
-              className="hidden h-8 shrink-0 items-center rounded-[var(--oa-r-ctl)] px-2.5 text-oa-ctl text-[var(--oa-ink-2)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)] md:inline-flex"
+              className="hidden h-8 shrink-0 items-center gap-1.5 rounded-[var(--oa-r-ctl)] px-2.5 text-oa-ctl text-[var(--oa-ink-2)] transition-[background-color,color] duration-[140ms] hover:bg-[var(--oa-fill)] hover:text-[var(--oa-ink-1)] md:inline-flex"
             >
-              上下文
+              <SlidersHorizontal
+                className="size-3.5 shrink-0 text-[var(--oa-ink-3)]"
+                aria-hidden="true"
+              />
+              <span>上下文</span>
             </button>
 
             {/* Priority+ overflow menu for controls collapsed below 768px */}
@@ -1028,7 +1060,11 @@ export function ChatStage({
           onScroll={handleScroll}
           className="relative min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 sm:px-8"
         >
-        <div className="oa-optical-col oa-col">
+        <div
+          key={sessionId ?? "none"}
+          data-testid="chat-timeline-column"
+          className="oa-optical-col oa-col oa-stage-enter"
+        >
           {isInitialLoading ? (
             <div className="space-y-6 py-4" aria-label="正在加载对话">
               <div className="space-y-2.5">

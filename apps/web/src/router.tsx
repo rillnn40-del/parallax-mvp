@@ -3,25 +3,52 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
-  lazyRouteComponent,
+  useRouterState,
 } from "@tanstack/react-router";
+import {
+  LandingKeepAliveLayer,
+  preloadLandingShowcase,
+} from "./features/landing-3d/LandingKeepAliveLayer.tsx";
+import { prefetchWorkspaceRouteData } from "./features/workspace/hooks/useBootstrapData.ts";
 import { parseWorkspaceRouteSearch } from "./features/workspace/navigation.ts";
 import { WorkspaceShell } from "./features/workspace/shell/WorkspaceShell.tsx";
+import { appQueryClient } from "./lib/queryClient.ts";
+
+function RootLayout() {
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
+  const isLanding = pathname === "/";
+
+  // Primary `<Outlet />` is rendered directly for 0ms `/app` transitions and
+  // 0 KB Three.js on direct `/app` loads; `LandingKeepAliveLayer` mounts the
+  // lazy 3D showcase only after `/` is visited and pauses it off-screen.
+  return (
+    <>
+      <LandingKeepAliveLayer active={isLanding} />
+      <Outlet />
+    </>
+  );
+}
 
 const rootRoute = createRootRoute({
-  component: function RootLayout() {
-    // Primary route shell renders the outlet directly for 0ms view transitions.
-    return <Outlet />;
-  },
+  component: RootLayout,
 });
+
+function LandingRoutePlaceholder() {
+  return null;
+}
 
 const landingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: lazyRouteComponent(
-    () => import("./features/landing-3d/LandingShowcase.tsx"),
-    "LandingShowcase",
-  ),
+  loader: ({ preload }) => {
+    if (preload) {
+      return preloadLandingShowcase();
+    }
+    return undefined;
+  },
+  component: LandingRoutePlaceholder,
 });
 
 export const appWorkspaceRoute = createRoute({
@@ -29,6 +56,15 @@ export const appWorkspaceRoute = createRoute({
   path: "/app",
   validateSearch: (search: Record<string, unknown>) =>
     parseWorkspaceRouteSearch(search),
+  loaderDeps: ({ search }) => ({ session: search.session }),
+  loader: ({ deps, preload }) => {
+    const task = prefetchWorkspaceRouteData(appQueryClient, deps.session);
+    if (preload) {
+      return task;
+    }
+    void task;
+    return undefined;
+  },
   component: WorkspaceShell,
 });
 

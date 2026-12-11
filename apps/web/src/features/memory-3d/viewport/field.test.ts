@@ -258,6 +258,25 @@ describe("Kepler GPU particle fields", () => {
     }
   });
 
+  it("reuses cached CPU particle arrays across landing nebula creations with isolated GPU handles", () => {
+    const first = createLandingNebula();
+    const firstPositions = first.points.geometry.getAttribute("position").array;
+    first.dispose();
+
+    const second = createLandingNebula();
+    try {
+      expect(second.points.geometry.getAttribute("position").array).toBe(
+        firstPositions,
+      );
+      expect(second.points.geometry).not.toBe(first.points.geometry);
+      expect(second.points.material).not.toBe(first.points.material);
+      expect(second.uniforms).not.toBe(first.uniforms);
+      expect(second.count).toBe(LANDING_PARTICLE_COUNT);
+    } finally {
+      second.dispose();
+    }
+  });
+
   it("depth-tests the landing field against the event-horizon mask only", () => {
     const landing = createLandingNebula();
 

@@ -57,6 +57,7 @@ import {
   type SearchScope,
   toSearchScopeParam,
 } from "../shared/ScopedSearchInput.tsx";
+import { resolveSessionDisplayMeta } from "../shared/sessionLabel.ts";
 import { workspaceStorage } from "../shared/storage.ts";
 import { isEditableTarget, isImeConfirmBlocked } from "../shared/useImeGuard.ts";
 import {
@@ -562,6 +563,21 @@ export function WorkspaceShell({
     activeSessionSummary?.characterId,
     characters,
     data.displaySessionDetail?.session.characterId,
+  ]);
+
+  const activeSessionArchiveLabel = useMemo(() => {
+    const session =
+      data.displaySessionDetail?.session ?? activeSessionSummary;
+    if (!session) {
+      return null;
+    }
+    return resolveSessionDisplayMeta(session, sessions, activeCharacter?.name)
+      .archiveLabel;
+  }, [
+    activeCharacter?.name,
+    activeSessionSummary,
+    data.displaySessionDetail?.session,
+    sessions,
   ]);
 
   const activePersona = useMemo(() => {
@@ -1216,6 +1232,7 @@ export function WorkspaceShell({
               <ChatStage
                 sessionId={resolvedSessionId}
                 sessionDetail={data.displaySessionDetail}
+                sessionArchiveLabel={activeSessionArchiveLabel}
                 isInitialLoading={
                   (data.bootstrapQuery.isPending && !data.bootstrap) ||
                   (Boolean(resolvedSessionId) &&
