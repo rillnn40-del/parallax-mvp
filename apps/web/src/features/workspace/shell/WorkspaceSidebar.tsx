@@ -794,8 +794,8 @@ export function WorkspaceSidebar({
         </nav>
       )}
 
-      {/* Bottom anchor — quiet landing link (global Ctrl+K moved beside collapse icon) */}
-      <div className="mt-3 flex shrink-0 items-center justify-between px-1 pt-2">
+      {/* Bottom anchor — quiet landing link */}
+      <div className="mt-3 flex shrink-0 items-center px-1 pt-2">
         <Link
           to="/"
           aria-label="返回星域展示页"
@@ -806,9 +806,6 @@ export function WorkspaceSidebar({
           <KeplerMark className="size-4" />
           <span>星域入口</span>
         </Link>
-        <kbd className="font-mono text-oa-micro text-[var(--oa-ink-4)]">
-          Ctrl+K
-        </kbd>
       </div>
     </aside>
   );
