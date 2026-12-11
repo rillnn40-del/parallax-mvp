@@ -11,9 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatStage } from "../chat/ChatStage.tsx";
 import {
   LIVE_STREAM_ANCHOR_ID,
-  MAX_VISIBLE_SCRUBBER_SLOTS,
   buildScrubberTurns,
-  selectSpacedScrubberIndices,
 } from "../chat/TurnScrubber.tsx";
 import { ActionTooltipProvider } from "../shared/ActionTooltip.tsx";
 import { AppToastProvider } from "../shared/AppToastProvider.tsx";
@@ -179,7 +177,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("TurnScrubber pure grouping & sliding window", () => {
+describe("Meridian endpoint turn pairing", () => {
   it("pairs user+assistant turns while preserving an opening assistant greeting and aggregates metadata", () => {
     const n0 = makeNode("n0", "assistant", "*花房里很安静。* {{user}}推开了门。");
     const n1 = makeNode("n1", "user", "「早安，{{char}}。」", { starred: true });
@@ -266,38 +264,16 @@ describe("TurnScrubber pure grouping & sliding window", () => {
     expect(liveSwipe.length).toBe(1);
     expect(liveSwipe[0]?.isStreaming).toBe(true);
   });
-
-  it("caps visible waypoints to MAX_VISIBLE_SCRUBBER_SLOTS and pins opening + latest turns across 100+ turns", () => {
-    expect(selectSpacedScrubberIndices(6, 3)).toEqual([0, 1, 2, 3, 4, 5]);
-
-    const mid = selectSpacedScrubberIndices(80, 40);
-    expect(mid.length).toBe(MAX_VISIBLE_SCRUBBER_SLOTS);
-    expect(mid[0]).toBe(0);
-    expect(mid[mid.length - 1]).toBe(79);
-    expect(mid).toContain(40);
-
-    const tail = selectSpacedScrubberIndices(80, 79);
-    expect(tail.length).toBe(MAX_VISIBLE_SCRUBBER_SLOTS);
-    expect(tail[0]).toBe(0);
-    expect(tail[tail.length - 1]).toBe(79);
-    expect(tail[tail.length - 2]).toBe(78);
-  });
 });
 
-describe("TurnScrubber DOM integration inside ChatStage", () => {
-  it("stays hidden when a conversation has fewer than 4 turns", () => {
-    const ancestry = [
-      makeNode("g0", "assistant", "开场白"),
-      makeNode("u1", "user", "一"),
-      makeNode("a1", "assistant", "二"),
-      makeNode("u2", "user", "三"),
-      makeNode("a2", "assistant", "四"),
-    ];
-    renderChatStageWithAncestry(ancestry);
+describe("Extended meridian spine & top/bottom jump endpoints inside ChatStage", () => {
+  it("stays hidden when a conversation has only a single turn", () => {
+    renderChatStageWithAncestry([makeNode("g0", "assistant", "开场白")]);
+    expect(screen.getByTestId("meridian-spine")).toBeTruthy();
     expect(screen.queryByTestId("turn-scrubber")).toBeNull();
   });
 
-  it("renders dots for >= 4 turns, previews metadata on hover, jumps & flashes on click, and supports keyboard navigation", async () => {
+  it("renders only the top endpoint at the latest turn, reveals above-turn jump menu on hover, and updates top/bottom endpoints on jump", async () => {
     const ancestry = [
       makeNode("g0", "assistant", "午后的花房带着泥土的微湿气息。"),
       makeNode("u1", "user", "「排练室的钥匙带了吗？」", {
@@ -328,124 +304,47 @@ describe("TurnScrubber DOM integration inside ChatStage", () => {
 
     renderChatStageWithAncestry(ancestry, [makeMemory("m_1", "a1")]);
 
-    const scrubber = screen.getByTestId("turn-scrubber");
-    expect(scrubber).toBeTruthy();
-    expect(screen.getByTestId("turn-scrubber-dot-1")).toBeTruthy();
-    const dot2 = screen.getByTestId("turn-scrubber-dot-2");
-    expect(dot2.getAttribute("data-starred")).toBe("true");
-    expect(screen.getByTestId("turn-scrubber-dot-4")).toBeTruthy();
+    expect(screen.getByTestId("meridian-spine")).toBeTruthy();
+    // Starts at turn 4 (latest): only top endpoint visible, no bottom endpoint
+    const topEndpoint = screen.getByTestId("meridian-endpoint-above");
+    expect(topEndpoint).toBeTruthy();
+    expect(screen.queryByTestId("meridian-endpoint-below")).toBeNull();
 
-    // Hovering turn 2 opens preview with turn index, star, branches, memories & summary
-    fireEvent.mouseEnter(dot2);
-    const preview = screen.getByTestId("turn-scrubber-preview");
-    expect(preview.textContent).toContain("第 2 轮");
-    expect(preview.textContent).toContain("2 分支");
-    expect(preview.textContent).toContain("1 记忆");
-    expect(preview.textContent).toContain("排练室的钥匙带了吗");
+    // Hover top endpoint -> reveals jump menu of turns 1..3 with star, branch, memory metadata
+    fireEvent.mouseEnter(topEndpoint);
+    const abovePopover = screen.getByTestId("meridian-popover-above");
+    expect(abovePopover.textContent).toContain("上文 · 3 轮");
+    expect(abovePopover.textContent).toContain("第 2 轮");
+    expect(abovePopover.textContent).toContain("2 分支");
+    expect(abovePopover.textContent).toContain("1 记忆");
+    expect(abovePopover.textContent).toContain("排练室的钥匙带了吗");
 
-    // Leaving scrubber hides preview
-    fireEvent.mouseLeave(scrubber);
-    expect(screen.queryByTestId("turn-scrubber-preview")).toBeNull();
-
-    // Clicking turn 2 jumps to its anchor row, flashes it, and surfaces scroll-to-bottom pill
-    fireEvent.click(dot2);
+    // Jump directly to turn 2 from popover -> scrolls, flashes, shows scroll-to-bottom pill, and enables bottom endpoint
+    fireEvent.click(screen.getByTestId("meridian-jump-turn-2"));
     expect(scrollSpy).toHaveBeenCalledWith(
       expect.objectContaining({ block: "center" }),
     );
     expect(screen.getByTestId("scroll-to-bottom-pill")).toBeTruthy();
+    expect(screen.getByTestId("meridian-endpoint-above")).toBeTruthy();
+    expect(screen.getByTestId("meridian-endpoint-below")).toBeTruthy();
     await waitFor(() => {
       expect(screen.getByTestId("turn-row-u1").className).toContain(
         "oa-turn-flash",
       );
     });
 
-    // Keyboard ArrowDown moves focus & preview to turn 3
-    dot2.focus();
-    fireEvent.keyDown(dot2, { key: "ArrowDown" });
+    // Clicking bottom endpoint directly steps forward from turn 2 to turn 3
+    fireEvent.click(screen.getByTestId("meridian-endpoint-below"));
     await waitFor(() => {
-      expect(screen.getByTestId("turn-scrubber-preview").textContent).toContain(
-        "第 3 轮",
+      expect(screen.getByTestId("turn-row-u2").className).toContain(
+        "oa-turn-flash",
       );
     });
-  });
 
-  it("renders a full-height meridian spine, morphs in-place on hover/focus, and forwards wheel scrolling", () => {
-    const ancestry = [
-      makeNode("g0", "assistant", "开场一"),
-      makeNode("u1", "user", "玩家一"),
-      makeNode("a1", "assistant", "角色一"),
-      makeNode("u2", "user", "玩家二"),
-      makeNode("a2", "assistant", "角色二"),
-      makeNode("u3", "user", "玩家三"),
-      makeNode("a3", "assistant", "角色三"),
-    ];
-    renderChatStageWithAncestry(ancestry);
-
-    expect(screen.getByTestId("meridian-spine")).toBeTruthy();
-
-    const scrubber = screen.getByTestId("turn-scrubber");
-    const host = scrubber.parentElement;
-    expect(scrubber.getAttribute("data-expanded")).toBe("false");
-    expect(screen.getByTestId("meridian-horizon-top")).toBeTruthy();
-
-    // Hovering a turn dot activates meridian jump mode in-place and hides prose nodes via host dataset
-    fireEvent.mouseEnter(screen.getByTestId("turn-scrubber-dot-2"));
-    expect(scrubber.getAttribute("data-expanded")).toBe("true");
-    expect(host?.dataset.meridianActive).toBe("true");
-
-    // Wheel scrolling over the 28px meridian strip forwards directly to the chat scroll container
-    const scrollEl = screen.getByTestId("chat-scroll-container");
-    scrollEl.scrollTop = 100;
-    fireEvent.wheel(scrubber, { deltaY: 60 });
-    expect(scrollEl.scrollTop).toBe(160);
-
-    // Leaving the meridian strip returns cleanly to resting prose mode
-    fireEvent.mouseLeave(scrubber);
-    expect(scrubber.getAttribute("data-expanded")).toBe("false");
-    expect(host?.dataset.meridianActive).toBe("false");
-  });
-
-  it("supports pointer scrubbing across the track and commits a single jump on release", () => {
-    const ancestry = [
-      makeNode("g0", "assistant", "开场一"),
-      makeNode("u1", "user", "玩家一"),
-      makeNode("a1", "assistant", "角色一"),
-      makeNode("u2", "user", "玩家二"),
-      makeNode("a2", "assistant", "角色二"),
-      makeNode("u3", "user", "玩家三"),
-      makeNode("a3", "assistant", "角色三"),
-    ];
-
-    const scrollSpy = vi.fn();
-    Element.prototype.scrollIntoView = scrollSpy;
-
-    renderChatStageWithAncestry(ancestry);
-
-    const track = screen.getByTestId("turn-scrubber-track");
-    vi.spyOn(track, "getBoundingClientRect").mockReturnValue({
-      top: 100,
-      bottom: 148,
-      left: 14,
-      right: 38,
-      width: 24,
-      height: 48,
-      x: 14,
-      y: 100,
-      toJSON: () => ({}),
-    });
-
-    fireEvent.pointerDown(track, { button: 0, clientY: 104, pointerId: 1 });
-    expect(screen.getByTestId("turn-scrubber-preview").textContent).toContain(
-      "开场",
-    );
-
-    fireEvent.pointerMove(track, { clientY: 126, pointerId: 1 });
-    expect(screen.getByTestId("turn-scrubber-preview").textContent).toContain(
-      "第 3 轮",
-    );
-
-    fireEvent.pointerUp(track, { clientY: 126, pointerId: 1 });
-    expect(screen.queryByTestId("turn-scrubber-preview")).toBeNull();
-    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    // Jumping to turn 1 hides the top endpoint while keeping bottom endpoint
+    fireEvent.mouseEnter(screen.getByTestId("meridian-endpoint-above"));
+    fireEvent.click(screen.getByTestId("meridian-jump-turn-1"));
+    expect(screen.queryByTestId("meridian-endpoint-above")).toBeNull();
+    expect(screen.getByTestId("meridian-endpoint-below")).toBeTruthy();
   });
 });

@@ -3,13 +3,9 @@ import {
   type MessageNodeDto,
   expandNameMacros,
 } from "@parallax/shared";
-import { Star } from "lucide-react";
+import { ChevronDown, ChevronUp, Star } from "lucide-react";
 import {
-  Fragment,
-  type KeyboardEvent,
-  type PointerEvent,
   type RefObject,
-  type WheelEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -17,15 +13,8 @@ import {
   useState,
 } from "react";
 import { formatCalibratedRelativeTime } from "../../../lib/api.ts";
-import {
-  MeridianWaypoint,
-  type MeridianWaypointKind,
-} from "../shared/Motifs.tsx";
 
-export const MIN_SCRUBBER_TURNS = 4;
-export const MAX_VISIBLE_SCRUBBER_SLOTS = 9;
 export const LIVE_STREAM_ANCHOR_ID = "__live_stream__";
-const HOVER_INTENT_DELAY_MS = 60;
 
 export interface ScrubberTurnItem {
   /** 1-based turn index for display. */
@@ -61,15 +50,15 @@ function cleanTurnPreview(raw: string): string {
     .replace(/[*_`~>]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (collapsed.length <= 40) {
+  if (collapsed.length <= 42) {
     return collapsed;
   }
-  return `${collapsed.slice(0, 40)}…`;
+  return `${collapsed.slice(0, 42)}…`;
 }
 
 /**
  * Groups visible ancestry nodes into logical turn pairs (user + assistant, plus
- * optional opening greeting) for the unified meridian scrubber.
+ * optional opening greeting) for the meridian navigation endpoints.
  */
 export function buildScrubberTurns({
   visibleNodes,
@@ -184,130 +173,55 @@ export function buildScrubberTurns({
   return items;
 }
 
-/**
- * Selects at most `maxSlots` (default 9) generously spaced turn indices across the
- * full height of the meridian spine so waypoints never crowd together.
- * Always pins first (opening) and last (latest) turns, centering the middle slots
- * around the active/focused turn.
- */
-export function selectSpacedScrubberIndices(
-  total: number,
-  focusIndex: number,
-  maxSlots = MAX_VISIBLE_SCRUBBER_SLOTS,
-): readonly number[] {
-  if (total <= 0) {
-    return [];
-  }
-  if (total <= maxSlots) {
-    return Array.from({ length: total }, (_, idx) => idx);
-  }
-  const safeMax = Math.max(3, maxSlots);
-  const middleSlots = safeMax - 2;
-  const clampedFocus = Math.max(0, Math.min(total - 1, focusIndex));
-  const half = Math.floor(middleSlots / 2);
-
-  let midStart = Math.max(1, clampedFocus - half);
-  let midEnd = midStart + middleSlots - 1;
-  if (midEnd >= total - 1) {
-    midEnd = total - 2;
-    midStart = Math.max(1, midEnd - middleSlots + 1);
-  }
-
-  const indices: number[] = [0];
-  for (let i = midStart; i <= midEnd; i += 1) {
-    indices.push(i);
-  }
-  indices.push(total - 1);
-  return indices;
-}
-
-function resolveWaypointKind(
-  turn: ScrubberTurnItem,
-  isCurrent: boolean,
-): MeridianWaypointKind {
-  if (turn.isStreaming) {
-    return "streaming";
-  }
-  if (isCurrent) {
-    return "active";
-  }
-  if (turn.starred) {
-    return "starred";
-  }
-  if (turn.branchCount > 1 || turn.memoryCount > 0) {
-    return "marked";
-  }
-  return "plain";
-}
-
 export interface TurnScrubberProps {
   readonly turns: readonly ScrubberTurnItem[];
   readonly scrollContainerRef: RefObject<HTMLDivElement | null>;
   readonly serverOffsetMs: number;
   readonly onJumpToTurn: (turn: ScrubberTurnItem) => void;
-  readonly onMeridianActiveChange?: (active: boolean) => void;
 }
 
+type EndpointSide = "above" | "below";
+
 /**
- * Unified hover-morphing astronomical meridian scrubber (`Step U6`).
- * Shares the exact single 28px meridian column with TurnRow:
- * - At rest: keeps prose clear (shows only the visible turns' own waypoints plus
- *   delicate top/bottom horizon rings when offscreen turns exist).
- * - On hover, focus, or pointer scrub: fades out prose waypoints and spreads at most
- *   9 detailed astronomical SVG waypoints cleanly across the full meridian height;
- *   pointer scrubbing across the full axis sweeps linearly through all 1..N turns.
+ * Top & bottom meridian jump endpoints (`Step U6`).
+ * Keeps the reading column beside visible prose 100% clean (prose shows only its
+ * own meridian nodes, with zero hover-morphing or multi-dot clutter).
+ * Docks at most one crisp astronomical jump node at the top end and one at the
+ * bottom end of the extended meridian spine, updating automatically as you scroll:
+ * - Click top/bottom endpoint: immediately steps to the previous/next turn.
+ * - Hover top/bottom endpoint: reveals a clean jump popover for all turns above/below.
  */
 export function TurnScrubber({
   turns,
   scrollContainerRef,
   serverOffsetMs,
   onJumpToTurn,
-  onMeridianActiveChange,
 }: TurnScrubberProps) {
   const [activeIndex, setActiveIndex] = useState(() =>
     Math.max(0, turns.length - 1),
   );
-  const [isHovered, setIsHovered] = useState(false);
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-  const [scrubIndex, setScrubIndex] = useState<number | null>(null);
+  const [openSide, setOpenSide] = useState<EndpointSide | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const dotRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
-  const hoverIntentTimerRef = useRef<number | null>(null);
-  const isPointerScrubbingRef = useRef(false);
-  const suppressNextClickRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
   const visibleNodeRatiosRef = useRef<Map<string, number>>(new Map());
 
   const clampedActiveIndex =
     turns.length === 0 ? 0 : Math.min(activeIndex, turns.length - 1);
 
-  const previewIndex = scrubIndex ?? hoveredIndex ?? focusedIndex;
-  const isMeridianExpanded =
-    isHovered || scrubIndex !== null || focusedIndex !== null;
-
-  useEffect(() => {
-    onMeridianActiveChange?.(isMeridianExpanded);
-    return () => {
-      onMeridianActiveChange?.(false);
-    };
-  }, [isMeridianExpanded, onMeridianActiveChange]);
-
   useEffect(() => {
     return () => {
-      if (hoverIntentTimerRef.current !== null) {
-        window.clearTimeout(hoverIntentTimerRef.current);
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
       }
     };
   }, []);
 
-  // Refresh relative timestamp only when preview card opens.
   useEffect(() => {
-    if (previewIndex !== null) {
+    if (openSide !== null) {
       setNowMs(Date.now());
     }
-  }, [previewIndex]);
+  }, [openSide]);
 
   // Map nodeId -> turn index for IntersectionObserver updates.
   const nodeIdToTurnIndex = useMemo(() => {
@@ -320,9 +234,9 @@ export function TurnScrubber({
     return map;
   }, [turns]);
 
-  // Observe visible turns with a single IntersectionObserver (zero scroll-event setState).
+  // Track the currently read turn automatically while scrolling (single observer, zero scroll setState).
   useEffect(() => {
-    if (turns.length < MIN_SCRUBBER_TURNS) {
+    if (turns.length < 2) {
       return;
     }
     const container = scrollContainerRef.current;
@@ -386,381 +300,229 @@ export function TurnScrubber({
     };
   }, [nodeIdToTurnIndex, scrollContainerRef, turns.length]);
 
-  const spacedIndices = useMemo(
-    () =>
-      selectSpacedScrubberIndices(
-        turns.length,
-        scrubIndex ?? focusedIndex ?? clampedActiveIndex,
-      ),
-    [clampedActiveIndex, focusedIndex, scrubIndex, turns.length],
-  );
+  const cancelPendingClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
 
-  // Linearly map pointer Y across the full meridian height to ALL 1..N turns while scrubbing.
-  const resolveTurnIndexFromClientY = useCallback(
-    (clientY: number): number | null => {
-      const track = trackRef.current;
-      if (!track || turns.length === 0) {
-        return null;
-      }
-      const rect = track.getBoundingClientRect();
-      if (rect.height <= 0) {
-        return 0;
-      }
-      const ratio = Math.max(
-        0,
-        Math.min(0.9999, (clientY - rect.top) / rect.height),
-      );
-      return Math.min(turns.length - 1, Math.floor(ratio * turns.length));
-    },
-    [turns.length],
-  );
+  const scheduleClose = useCallback(() => {
+    cancelPendingClose();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpenSide(null);
+    }, 120);
+  }, [cancelPendingClose]);
 
-  const commitJump = useCallback(
+  const jumpToIndex = useCallback(
     (index: number) => {
       const target = turns[index];
       if (!target) {
         return;
       }
+      cancelPendingClose();
+      setOpenSide(null);
       setActiveIndex(index);
       onJumpToTurn(target);
     },
-    [onJumpToTurn, turns],
+    [cancelPendingClose, onJumpToTurn, turns],
   );
 
-  const cancelHoverIntent = () => {
-    if (hoverIntentTimerRef.current !== null) {
-      window.clearTimeout(hoverIntentTimerRef.current);
-      hoverIntentTimerRef.current = null;
-    }
-  };
+  const turnsAbove = useMemo(
+    () => turns.slice(0, clampedActiveIndex),
+    [clampedActiveIndex, turns],
+  );
+  const turnsBelow = useMemo(
+    () => turns.slice(clampedActiveIndex + 1),
+    [clampedActiveIndex, turns],
+  );
 
-  const handleNavMouseEnter = () => {
-    cancelHoverIntent();
-    hoverIntentTimerRef.current = window.setTimeout(() => {
-      hoverIntentTimerRef.current = null;
-      setIsHovered(true);
-    }, HOVER_INTENT_DELAY_MS);
-  };
+  // Close popover if its direction runs out of turns after scrolling.
+  useEffect(() => {
+    if (openSide === "above" && turnsAbove.length === 0) {
+      setOpenSide(null);
+    } else if (openSide === "below" && turnsBelow.length === 0) {
+      setOpenSide(null);
+    }
+  }, [openSide, turnsAbove.length, turnsBelow.length]);
 
-  const handleNavMouseLeave = () => {
-    cancelHoverIntent();
-    setIsHovered(false);
-    setHoveredIndex(null);
-  };
-
-  // Forward wheel events over the 28px meridian strip directly to the timeline scroll surface.
-  const handleWheel = (event: WheelEvent<HTMLElement>) => {
-    const container = scrollContainerRef.current;
-    if (!container) {
-      return;
-    }
-    container.scrollTop += event.deltaY;
-  };
-
-  const handleTrackPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) {
-      return;
-    }
-    cancelHoverIntent();
-    setIsHovered(true);
-    const idx = resolveTurnIndexFromClientY(event.clientY);
-    if (idx === null) {
-      return;
-    }
-    isPointerScrubbingRef.current = true;
-    setScrubIndex(idx);
-    if (typeof event.currentTarget.setPointerCapture === "function") {
-      try {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      } catch {
-        // Ignore capture failures in synthetic pointer environments
-      }
-    }
-  };
-
-  const handleTrackPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (!isPointerScrubbingRef.current) {
-      return;
-    }
-    const idx = resolveTurnIndexFromClientY(event.clientY);
-    if (idx !== null) {
-      setScrubIndex(idx);
-    }
-  };
-
-  const handleTrackPointerUp = (event: PointerEvent<HTMLDivElement>) => {
-    if (!isPointerScrubbingRef.current) {
-      return;
-    }
-    isPointerScrubbingRef.current = false;
-    suppressNextClickRef.current = true;
-    const idx = resolveTurnIndexFromClientY(event.clientY) ?? scrubIndex;
-    setScrubIndex(null);
-    if (idx !== null) {
-      commitJump(idx);
-    }
-    window.requestAnimationFrame(() => {
-      suppressNextClickRef.current = false;
-    });
-  };
-
-  const handleTrackPointerCancel = () => {
-    isPointerScrubbingRef.current = false;
-    setScrubIndex(null);
-  };
-
-  const handleDotKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    globalIndex: number,
-  ) => {
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowDown") {
-      nextIndex = Math.min(turns.length - 1, globalIndex + 1);
-    } else if (event.key === "ArrowUp") {
-      nextIndex = Math.max(0, globalIndex - 1);
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = turns.length - 1;
-    }
-    if (nextIndex !== null && nextIndex !== globalIndex) {
-      event.preventDefault();
-      setFocusedIndex(nextIndex);
-      window.requestAnimationFrame(() => {
-        dotRefs.current.get(nextIndex)?.focus();
-      });
-    }
-  };
-
-  if (turns.length < MIN_SCRUBBER_TURNS) {
+  if (turns.length < 2) {
     return null;
   }
 
-  const hasTurnsAbove = clampedActiveIndex > 0;
-  const hasTurnsBelow = clampedActiveIndex < turns.length - 1;
+  const renderTurnMenu = (
+    side: EndpointSide,
+    list: readonly ScrubberTurnItem[],
+  ) => {
+    // Above list shows nearest previous turn at the bottom (closest to current reading) or chronological with quick scroll;
+    // keep chronological order (opening -> nearest) so reading order stays natural.
+    const heading =
+      side === "above"
+        ? `上文 · ${String(list.length)} 轮`
+        : `下文 · ${String(list.length)} 轮`;
+    const isTop = side === "above";
 
-  const previewTurn =
-    previewIndex !== null ? (turns[previewIndex] ?? null) : null;
-  const previewTopPercent = (() => {
-    if (previewIndex === null) {
-      return 50;
-    }
-    if (scrubIndex !== null && turns.length > 1) {
-      return Math.max(
-        7,
-        Math.min(93, (scrubIndex / (turns.length - 1)) * 100),
-      );
-    }
-    const slotPos = spacedIndices.indexOf(previewIndex);
-    if (slotPos >= 0 && spacedIndices.length > 1) {
-      return Math.max(
-        7,
-        Math.min(93, (slotPos / (spacedIndices.length - 1)) * 100),
-      );
-    }
-    return 50;
-  })();
+    return (
+      <div
+        role="region"
+        aria-label={side === "above" ? "跳转至上文轮次" : "跳转至下文轮次"}
+        data-testid={`meridian-popover-${side}`}
+        onMouseEnter={() => {
+          cancelPendingClose();
+          setOpenSide(side);
+        }}
+        onMouseLeave={scheduleClose}
+        className={`pointer-events-auto absolute left-7 z-[var(--oa-z-popover)] pl-1.5 ${
+          isTop ? "top-0" : "bottom-0"
+        }`}
+      >
+        <div className="w-[276px] overflow-hidden rounded-[var(--oa-r-panel)] border border-[var(--oa-line)] bg-[var(--oa-lift)] shadow-[var(--oa-shadow-float)]">
+        <div className="flex items-center justify-between border-b border-[var(--oa-rule)] px-3 py-2 text-oa-micro text-[var(--oa-ink-3)]">
+          <span className="oa-tnum">{heading}</span>
+          <span className="oa-tnum">
+            当前第 {String(clampedActiveIndex + 1)} / {String(turns.length)} 轮
+          </span>
+        </div>
+        <ul className="max-h-[260px] overflow-y-auto p-1.5">
+          {list.map((turn) => {
+            const globalIdx = turn.turnIndex - 1;
+            return (
+              <li key={`${turn.anchorNodeId}:${String(turn.turnIndex)}`}>
+                <button
+                  type="button"
+                  data-testid={`meridian-jump-turn-${String(turn.turnIndex)}`}
+                  onClick={() => jumpToIndex(globalIdx)}
+                  className="group flex w-full flex-col gap-0.5 rounded-[10px] px-2.5 py-1.5 text-left transition-[background-color,color] duration-[120ms] hover:bg-[var(--oa-fill)]"
+                >
+                  <div className="flex items-center justify-between gap-2 text-oa-micro">
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span className="oa-tnum font-medium text-[var(--oa-ink-1)] group-hover:text-[var(--oa-gold)]">
+                        {turn.isGreeting
+                          ? "开场"
+                          : `第 ${String(turn.turnIndex)} 轮`}
+                      </span>
+                      {turn.starred ? (
+                        <Star
+                          aria-label="已星标"
+                          className="size-3 shrink-0 fill-[var(--oa-gold)] text-[var(--oa-gold)]"
+                        />
+                      ) : null}
+                      {turn.branchCount > 1 ? (
+                        <span className="oa-tnum text-[var(--oa-ink-3)]">
+                          · {String(turn.branchCount)} 分支
+                        </span>
+                      ) : null}
+                      {turn.memoryCount > 0 ? (
+                        <span className="oa-tnum text-[var(--oa-ink-3)]">
+                          · {String(turn.memoryCount)} 记忆
+                        </span>
+                      ) : null}
+                    </span>
+                    {turn.isStreaming ? (
+                      <span className="shrink-0 text-[var(--oa-cyan)]">
+                        生成中
+                      </span>
+                    ) : turn.timestampMs !== null ? (
+                      <span className="oa-tnum shrink-0 text-[var(--oa-ink-3)]">
+                        {formatCalibratedRelativeTime(
+                          turn.timestampMs,
+                          nowMs,
+                          serverOffsetMs,
+                        )}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="line-clamp-1 text-oa-meta text-[var(--oa-ink-3)] group-hover:text-[var(--oa-ink-2)]">
+                    {turn.previewText}
+                  </p>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <nav
-      aria-label="对话轮次导航"
+      aria-label="子午轴轮次导航"
       data-testid="turn-scrubber"
-      data-expanded={isMeridianExpanded ? "true" : "false"}
-      onMouseEnter={handleNavMouseEnter}
-      onMouseLeave={handleNavMouseLeave}
-      onWheel={handleWheel}
-      className="oa-turn-scrubber pointer-events-auto absolute inset-y-0 z-[var(--oa-z-float)] flex w-[28px] flex-col items-center py-5 select-none"
+      className="oa-turn-scrubber pointer-events-none absolute inset-y-0 z-[var(--oa-z-float)] w-[28px] select-none"
     >
-      {/* Delicate resting horizon rings on the single meridian spine when offscreen turns exist */}
-      {!isMeridianExpanded && hasTurnsAbove ? (
-        <span
-          aria-hidden="true"
-          data-testid="meridian-horizon-top"
-          className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 text-[var(--oa-ink-3)]/70"
+      {/* Top extended meridian endpoint (steps to previous turn; hover lists all turns above) */}
+      {turnsAbove.length > 0 ? (
+        <div
+          className="pointer-events-auto absolute top-2 left-0 flex w-[28px] justify-center"
+          onMouseEnter={() => {
+            cancelPendingClose();
+            setOpenSide("above");
+          }}
+          onMouseLeave={scheduleClose}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setOpenSide((cur) => (cur === "above" ? null : cur));
+            }
+          }}
         >
-          <MeridianWaypoint kind="plain" className="size-[11px]" />
-        </span>
-      ) : null}
-      {!isMeridianExpanded && hasTurnsBelow ? (
-        <span
-          aria-hidden="true"
-          data-testid="meridian-horizon-bottom"
-          className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 text-[var(--oa-ink-3)]/70"
-        >
-          <MeridianWaypoint kind="plain" className="size-[11px]" />
-        </span>
-      ) : null}
-
-      <div
-        ref={trackRef}
-        data-testid="turn-scrubber-track"
-        onPointerDown={handleTrackPointerDown}
-        onPointerMove={handleTrackPointerMove}
-        onPointerUp={handleTrackPointerUp}
-        onPointerCancel={handleTrackPointerCancel}
-        className={`relative flex h-full w-full flex-col items-center justify-between py-2 transition-opacity duration-[150ms] ease-[var(--motion-ease-default)] ${
-          isMeridianExpanded ? "opacity-100" : "opacity-0"
-        } ${scrubIndex !== null ? "cursor-grabbing" : ""}`}
-      >
-        {spacedIndices.map((globalIndex, slotIdx) => {
-          const turn = turns[globalIndex];
-          if (!turn) {
-            return null;
-          }
-          const prevGlobalIndex =
-            slotIdx > 0 ? spacedIndices[slotIdx - 1] : undefined;
-          const hasGapAbove =
-            prevGlobalIndex !== undefined && globalIndex - prevGlobalIndex > 1;
-
-          const isCurrent =
-            scrubIndex !== null
-              ? globalIndex === scrubIndex
-              : globalIndex === clampedActiveIndex;
-          const isPreviewed = globalIndex === previewIndex;
-          const kind = resolveWaypointKind(turn, isCurrent);
-          const label = turn.isGreeting
-            ? "开场"
-            : `第 ${String(turn.turnIndex)} 轮`;
-
-          const sizeClass =
-            kind === "active"
-              ? "size-[20px]"
-              : kind === "starred" || kind === "streaming"
-                ? "size-[16px]"
-                : kind === "marked"
-                  ? "size-[14px]"
-                  : "size-[12px]";
-
-          const toneClass =
-            kind === "streaming"
-              ? "text-[var(--oa-cyan)]"
-              : kind === "active"
-                ? turn.starred
-                  ? "text-[var(--oa-gold)]"
-                  : "text-[var(--oa-ink-1)]"
-                : kind === "starred"
-                  ? "text-[var(--oa-gold)]"
-                  : isPreviewed
-                    ? "text-[var(--oa-ink-1)]"
-                    : kind === "marked"
-                      ? "text-[var(--oa-ink-2)]"
-                      : "text-[var(--oa-ink-3)]";
-
-          return (
-            <Fragment key={`${turn.anchorNodeId}:${String(turn.turnIndex)}`}>
-              {hasGapAbove ? (
-                <span
-                  aria-hidden="true"
-                  data-testid="turn-scrubber-gap"
-                  className="pointer-events-none flex flex-col items-center gap-1 py-0.5"
-                >
-                  <span className="size-[2px] rounded-full bg-[var(--oa-ink-4)]" />
-                  <span className="size-[2px] rounded-full bg-[var(--oa-ink-4)]" />
-                </span>
-              ) : null}
-
-              <button
-                ref={(el) => {
-                  if (el) {
-                    dotRefs.current.set(globalIndex, el);
-                  } else {
-                    dotRefs.current.delete(globalIndex);
-                  }
-                }}
-                type="button"
-                data-testid={`turn-scrubber-dot-${String(turn.turnIndex)}`}
-                data-active={isCurrent ? "true" : undefined}
-                data-starred={turn.starred ? "true" : undefined}
-                data-streaming={turn.isStreaming ? "true" : undefined}
-                aria-current={isCurrent ? "location" : undefined}
-                aria-label={`跳转至${label}${turn.starred ? "（已星标）" : ""}`}
-                onMouseEnter={() => {
-                  cancelHoverIntent();
-                  setIsHovered(true);
-                  setHoveredIndex(globalIndex);
-                }}
-                onFocus={() => setFocusedIndex(globalIndex)}
-                onBlur={() =>
-                  setFocusedIndex((prev) =>
-                    prev === globalIndex ? null : prev,
-                  )
-                }
-                onClick={() => {
-                  if (suppressNextClickRef.current) {
-                    suppressNextClickRef.current = false;
-                    return;
-                  }
-                  commitJump(globalIndex);
-                }}
-                onKeyDown={(e) => handleDotKeyDown(e, globalIndex)}
-                className="relative flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full focus-visible:outline-offset-0"
-              >
-                <span
-                  className={`inline-flex items-center justify-center rounded-full bg-[var(--oa-canvas)] transition-[transform,color] duration-[120ms] ease-[var(--motion-ease-default)] ${toneClass} ${
-                    isPreviewed ? "scale-115" : ""
-                  }`}
-                >
-                  <MeridianWaypoint
-                    kind={kind}
-                    emphasized={isPreviewed}
-                    className={sizeClass}
-                  />
-                </span>
-              </button>
-            </Fragment>
-          );
-        })}
-
-        {isMeridianExpanded && previewTurn ? (
-          <div
-            role="status"
-            aria-live="polite"
-            data-testid="turn-scrubber-preview"
-            style={{ top: `${String(previewTopPercent)}%` }}
-            className="pointer-events-none absolute left-9 z-[var(--oa-z-popover)] w-[252px] -translate-y-1/2 rounded-[var(--oa-r-card)] border border-[var(--oa-line)] bg-[var(--oa-lift)] px-3 py-2 text-left shadow-[var(--oa-shadow-float)]"
+          <button
+            type="button"
+            data-testid="meridian-endpoint-above"
+            aria-label={`跳至上一轮（上方共 ${String(turnsAbove.length)} 轮）`}
+            onClick={() => jumpToIndex(clampedActiveIndex - 1)}
+            onFocus={() => {
+              cancelPendingClose();
+              setOpenSide("above");
+            }}
+            className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-full border bg-[var(--oa-canvas)] transition-[border-color,color,transform] duration-[140ms] active:scale-[0.95] ${
+              openSide === "above"
+                ? "border-[var(--oa-gold-line)] text-[var(--oa-gold)]"
+                : "border-[var(--oa-line)] text-[var(--oa-ink-3)] hover:border-[var(--oa-gold-line)] hover:text-[var(--oa-gold)]"
+            }`}
           >
-            <div className="flex items-center justify-between gap-2 text-oa-micro">
-              <div className="flex min-w-0 items-center gap-1.5 text-[var(--oa-ink-2)]">
-                <span className="oa-tnum font-medium text-[var(--oa-ink-1)]">
-                  {previewTurn.isGreeting
-                    ? "开场"
-                    : `第 ${String(previewTurn.turnIndex)} 轮`}
-                </span>
-                {previewTurn.starred ? (
-                  <Star
-                    aria-label="已星标"
-                    className="size-3 shrink-0 fill-[var(--oa-gold)] text-[var(--oa-gold)]"
-                  />
-                ) : null}
-                {previewTurn.branchCount > 1 ? (
-                  <span className="oa-tnum text-[var(--oa-ink-3)]">
-                    · {String(previewTurn.branchCount)} 分支
-                  </span>
-                ) : null}
-                {previewTurn.memoryCount > 0 ? (
-                  <span className="oa-tnum text-[var(--oa-ink-3)]">
-                    · {String(previewTurn.memoryCount)} 记忆
-                  </span>
-                ) : null}
-              </div>
-              {previewTurn.isStreaming ? (
-                <span className="shrink-0 text-[var(--oa-cyan)]">生成中</span>
-              ) : previewTurn.timestampMs !== null ? (
-                <span className="oa-tnum shrink-0 text-[var(--oa-ink-3)]">
-                  {formatCalibratedRelativeTime(
-                    previewTurn.timestampMs,
-                    nowMs,
-                    serverOffsetMs,
-                  )}
-                </span>
-              ) : null}
-            </div>
-            <p className="mt-1 line-clamp-2 text-oa-meta leading-snug text-[var(--oa-ink-2)]">
-              {previewTurn.previewText}
-            </p>
-          </div>
-        ) : null}
-      </div>
+            <ChevronUp className="size-3.5" aria-hidden="true" />
+          </button>
+          {openSide === "above" ? renderTurnMenu("above", turnsAbove) : null}
+        </div>
+      ) : null}
+
+      {/* Bottom extended meridian endpoint (steps to next turn; hover lists all turns below) */}
+      {turnsBelow.length > 0 ? (
+        <div
+          className="pointer-events-auto absolute bottom-2 left-0 flex w-[28px] justify-center"
+          onMouseEnter={() => {
+            cancelPendingClose();
+            setOpenSide("below");
+          }}
+          onMouseLeave={scheduleClose}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setOpenSide((cur) => (cur === "below" ? null : cur));
+            }
+          }}
+        >
+          <button
+            type="button"
+            data-testid="meridian-endpoint-below"
+            aria-label={`跳至下一轮（下方共 ${String(turnsBelow.length)} 轮）`}
+            onClick={() => jumpToIndex(clampedActiveIndex + 1)}
+            onFocus={() => {
+              cancelPendingClose();
+              setOpenSide("below");
+            }}
+            className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-full border bg-[var(--oa-canvas)] transition-[border-color,color,transform] duration-[140ms] active:scale-[0.95] ${
+              openSide === "below"
+                ? "border-[var(--oa-gold-line)] text-[var(--oa-gold)]"
+                : "border-[var(--oa-line)] text-[var(--oa-ink-3)] hover:border-[var(--oa-gold-line)] hover:text-[var(--oa-gold)]"
+            }`}
+          >
+            <ChevronDown className="size-3.5" aria-hidden="true" />
+          </button>
+          {openSide === "below" ? renderTurnMenu("below", turnsBelow) : null}
+        </div>
+      ) : null}
     </nav>
   );
 }

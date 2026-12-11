@@ -425,33 +425,13 @@
   background: linear-gradient(to bottom, transparent, var(--oa-rail));
 }
 
-/* Step U6 · Unified full-height meridian spine & hover-morphing turn scrubber */
+/* Step U6 · Extended full-height meridian spine & top/bottom jump endpoints */
 .oa-chat-scrubber-host {
   --oa-meridian-left: 32px;
 }
 
-.oa-meridian-spine {
-  transition-property: background-color;
-  transition-duration: var(--motion-duration-fast);
-  transition-timing-function: var(--motion-ease-default);
-}
-
-.oa-turn-meridian-node {
-  transition-property: opacity;
-  transition-duration: var(--motion-duration-fast);
-  transition-timing-function: var(--motion-ease-default);
-}
-
 .oa-turn-scrubber {
   left: var(--oa-meridian-left);
-}
-
-.oa-chat-scrubber-host[data-meridian-active="true"] .oa-turn-meridian-node {
-  opacity: 0;
-}
-
-.oa-chat-scrubber-host[data-meridian-active="true"] .oa-meridian-spine {
-  background-color: var(--oa-tick);
 }
 
 /* ==========================================================================

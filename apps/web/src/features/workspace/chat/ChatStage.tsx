@@ -746,13 +746,6 @@ export function ChatStage({
     [scrollToBottom, scrubberTurns.length],
   );
 
-  const handleMeridianActiveChange = useCallback((active: boolean) => {
-    const host = scrubberHostRef.current;
-    if (host) {
-      host.dataset.meridianActive = active ? "true" : "false";
-    }
-  }, []);
-
   // Keep the 28px TurnScrubber strip pixel-aligned over the timeline column's single meridian spine.
   useLayoutEffect(() => {
     const host = scrubberHostRef.current;
@@ -1212,7 +1205,6 @@ export function ChatStage({
             scrollContainerRef={scrollRef}
             serverOffsetMs={serverOffsetMs}
             onJumpToTurn={handleJumpToScrubberTurn}
-            onMeridianActiveChange={handleMeridianActiveChange}
           />
         ) : null}
         <div

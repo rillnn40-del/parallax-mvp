@@ -619,7 +619,7 @@ export const TurnRow = memo(function TurnRow({
     >
       {/* M1 · Left meridian waypoint (continuous spine is rendered on timeline column) */}
       <div
-        className="oa-turn-meridian-node relative flex justify-center pt-[3px]"
+        className="relative flex justify-center pt-[3px]"
         aria-hidden="true"
       >
         {isActiveLeaf ? (
@@ -635,19 +635,10 @@ export const TurnRow = memo(function TurnRow({
           </span>
         ) : (
           <span
-            className={`relative z-[var(--oa-z-base)] mt-[3px] inline-flex size-[11px] items-center justify-center rounded-full bg-[var(--oa-canvas)] ${
-              isUser ? "text-[var(--oa-ink-2)]" : "text-[var(--oa-ink-3)]"
+            className={`relative z-[var(--oa-z-base)] mt-[6px] size-[6px] rounded-full ring-[3px] ring-[var(--oa-canvas)] ${
+              isUser ? "bg-[var(--oa-ink-3)]" : "bg-[var(--oa-ink-4)]"
             }`}
-          >
-            <MeridianWaypoint
-              kind={
-                node.siblingCount > 1 || linkedMemories.length > 0
-                  ? "marked"
-                  : "plain"
-              }
-              className="size-[11px]"
-            />
-          </span>
+          />
         )}
       </div>
 
