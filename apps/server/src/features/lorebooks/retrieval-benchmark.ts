@@ -6,6 +6,7 @@ import type {
 } from "@parallax/shared";
 import {
   DEFAULT_ACTIVE_VECTOR_ONLY_MIN_COSINE,
+  DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE,
   DEFAULT_CONVEX_VECTOR_ALPHA,
   DEFAULT_LORE_FUSION_STRATEGY,
   type LoreFusionStrategy,
@@ -78,7 +79,7 @@ export interface KvPrefixStabilityMetrics {
 export interface RetrievalBenchmarkReport {
   readonly strategy: LoreFusionStrategy;
   readonly convexVectorAlpha: number;
-  readonly activeMinZScore: number | "adaptive" | null;
+  readonly activeMinZScore: number | null;
   readonly embeddingProfile: EvalEmbeddingProfile;
   readonly corpusSize: number;
   readonly queryCount: number;
@@ -1367,7 +1368,7 @@ export async function runRetrievalBenchmark(
     convexVectorAlpha,
     activeMinZScore:
       activeMinZScoreOverride === undefined
-        ? "adaptive"
+        ? DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE
         : activeMinZScoreOverride,
     embeddingProfile,
     corpusSize: book.entries.length,

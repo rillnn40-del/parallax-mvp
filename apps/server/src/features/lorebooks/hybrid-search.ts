@@ -28,7 +28,7 @@ import {
 /**
  * Absolute cosine similarity floor applied to zero-lexical candidates in active hybrid
  * search (`search_archive`), aligned with `bm25f-retriever.ts` so the relative z-score
- * tail gate (`max(floor, mu + k*sigma)`) adapts cleanly across embedding models.
+ * tail gate (`max(floor, median + z * scaled MAD)`) adapts cleanly across embedding models.
  */
 export const DEFAULT_LORE_MIN_COSINE = DEFAULT_ACTIVE_VECTOR_ONLY_MIN_COSINE;
 /** Stricter absolute cosine cutoff for passive automatic dialogue recall. */

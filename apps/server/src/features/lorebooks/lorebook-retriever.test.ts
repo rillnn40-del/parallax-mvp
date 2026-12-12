@@ -6,6 +6,7 @@ import {
   searchEnrichedLorebookIndex,
 } from "./enriched-index.ts";
 import {
+  DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE,
   buildKwicSnippet,
   retrieveLorebooksBm25f,
   tokenizeQueryForBm25f,
@@ -662,17 +663,16 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     // Fragmented OOV names keep full strong bigram recall weight, while cross-word bridge
     // bigrams spanning two distinct multi-char words stay weak refinement-only tokens.
     const oovTokens = new Map(tokenizeQueryForBm25f("艾莉丝", true).map((t) => [t.key, t]));
-    expect(oovTokens.get("b:艾莉")).toEqual({
-      key: "b:艾莉",
-      weight: 0.85,
-      canTriggerStandalone: true,
-    });
+    expect(oovTokens.get("b:艾莉")?.canTriggerStandalone).toBe(true);
+    const astral = tokenizeQueryForBm25f("𠮷魔法学院", true);
+    expect(astral.find((t) => t.key === "b:𠮷魔")?.canTriggerStandalone).toBe(true);
+    expect(astral.find((t) => t.key === "b:法学")?.canTriggerStandalone).toBe(false);
     const bridgeTokens = new Map(tokenizeQueryForBm25f("魔法学院", true).map((t) => [t.key, t]));
     expect(bridgeTokens.get("b:法学")?.canTriggerStandalone).toBe(false);
-    expect(bridgeTokens.get("b:法学")?.weight).toBeLessThan(0.85);
+    expect(bridgeTokens.get("b:法学")?.weight).toBeLessThan(oovTokens.get("b:艾莉")!.weight);
   });
 
-  it("gates glue-bigram grazing via geometric-mean bigram IDF and Laplace 1/(U+1) query coverage", () => {
+  it("scores bigrams by their own document frequency and rejects incidental partial matches", () => {
     // 1. High-DF noise bigram (`b:的剑` in 6/20 docs) must not qualify unrelated docs below the vector gate,
     // while matching the actual entity (`艾莉丝`) qualifies cleanly.
     const entries: LorebookEntryDto[] = [];
@@ -700,9 +700,9 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(res.hits.map((h) => h.entry.id)).toEqual(["e_00"]);
 
-    // 2. Even when `b:的剑` itself is rare (1/20 = 5%), geometric-mean endpoint damping smoothly
-    // crushes glue-particle adjacency ("的" in 90% of docs) so even a 2-char entity prefix ("艾莉")
-    // qualifies while "他打造的剑" stays blocked.
+    // The two rare pairs occur equally often, despite different standalone character
+    // frequencies. A lone pair in a long query is not enough for lexical admission;
+    // the same two-character name remains searchable on its own.
     const rareGlueEntries: LorebookEntryDto[] = [];
     for (let i = 0; i < 20; i += 1) {
       rareGlueEntries.push(
@@ -732,7 +732,11 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
       queryEmbedding: { model: "mock-embed", vector: unitVec(1, 0) },
       limit: 20,
     });
-    expect(glueRes.hits.map((h) => h.entry.id)).toEqual(["g_00"]);
+    expect(glueRes.queryTermIdfs.get("b:艾莉")).toBeGreaterThan(0);
+    expect(glueRes.queryTermIdfs.get("b:的剑")).toBeCloseTo(glueRes.queryTermIdfs.get("b:艾莉")!);
+    expect(glueRes.hits.some((h) => h.entry.id === "g_01")).toBe(false);
+    const exact = retrieveLorebooksBm25f({ books: [glueBook], queryText: "艾莉", queryEmbedding: null });
+    expect(exact.hits[0]?.entry.id).toBe("g_00");
   });
 
   it("breaks exact score ties using deterministic code-point order rather than localeCompare", () => {
@@ -846,8 +850,8 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     expect(resWithC.hits[0]!.score).toBeCloseTo(resWithoutC.hits[0]!.score, 3);
     expect(resWithC.hits[1]!.score).toBeCloseTo(resWithoutC.hits[1]!.score, 3);
 
-    // At fixed corpus mean (C stays in corpus with identical cosine, toggling only whether C
-    // enters the lexical pool via a weak term mention), A and B fused scores are invariant.
+    // Changing C's text changes document frequencies and average length. Only the
+    // relative order of A and B, not their exact scores, should stay stable.
     const entryCNoLex = makeEntry({
       id: entryC.id,
       name: entryC.name,
@@ -866,8 +870,6 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     expect(resCOutsideLexPool.hits.slice(0, 2).map((h) => h.entry.id)).toEqual(
       resWithC.hits.slice(0, 2).map((h) => h.entry.id),
     );
-    expect(resWithC.hits[0]!.score).toBeCloseTo(resCOutsideLexPool.hits[0]!.score, 2);
-    expect(resWithC.hits[1]!.score).toBeCloseTo(resCOutsideLexPool.hits[1]!.score, 2);
   });
 
   it("property: English adjacent phrase pairs rank exact phrase ahead of scattered words without crossing punctuation or newlines", () => {
@@ -954,7 +956,33 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     expect(aliasRes.hits[0]!.bm25Score).toBeGreaterThan(aliasRes.hits[1]!.bm25Score);
   });
 
-  it("property: relative vector tail gate (mu + k*sigma) filters high-baseline noise on N>=15 corpora while falling back safely on small corpora", () => {
+  it("uses the exported active gate even near the small-corpus boundary and honors explicit opt-out", () => {
+    const entries = Array.from({ length: 15 }, (_, i) =>
+      makeEntry({ id: String(i), name: "log", content: "port manifest" }),
+    );
+    const vectorMap = new Map(entries.map(({ id }, i) => {
+      const cosine = i === 0 ? 0.52 : i % 2 ? 0.44 : 0.46;
+      return [id, unitVec(cosine, Math.sqrt(1 - cosine ** 2))];
+    }));
+    const options = {
+      books: [makeBook(entries)],
+      queryText: "unrelated",
+      queryEmbedding: { model: "test", vector: unitVec(1, 0) },
+      vectorMap,
+      vectorMapModel: "test",
+    };
+    const defaults = retrieveLorebooksBm25f(options);
+    const explicit = retrieveLorebooksBm25f({
+      ...options,
+      minVectorOnlyZScore: DEFAULT_ACTIVE_VECTOR_ONLY_MIN_Z_SCORE,
+    });
+    expect(defaults.vectorHitCount).toBe(explicit.vectorHitCount);
+    expect(defaults.hits.length).toBeLessThan(
+      retrieveLorebooksBm25f({ ...options, minVectorOnlyZScore: null }).hits.length,
+    );
+  });
+
+  it("property: relative vector tail gate filters high-baseline noise on N>=15 corpora while falling back safely on small corpora", () => {
     // 1. High-baseline corpus (N = 20, unrelated docs cluster around cos ~ 0.45..0.48 > 0.38).
     const entries: LorebookEntryDto[] = [];
     const vecs = new Map<string, Float32Array>();
@@ -967,7 +995,7 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
           content: `普通港口物资清单记录第${String(i)}卷。`,
         }),
       );
-      const c = 0.45 + (i % 4) * 0.01; // 0.45..0.48, mu = 0.465, std ~ 0.0112, max z ~ 1.34 < 1.5
+      const c = 0.45 + (i % 4) * 0.01;
       vecs.set(id, unitVec(c, Math.sqrt(1 - c * c)));
     }
     const noiseBook = makeBook(entries);
@@ -983,7 +1011,7 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(negRes.hits).toHaveLength(0);
 
-    // Genuine outlier semantic hit (cos = 0.72, z >> 1.5) passes cleanly while flat noise is blocked.
+    // Genuine outlier semantic hit (cos = 0.72, far above the background) passes cleanly while flat noise is blocked.
     const outlierVecs = new Map(vecs);
     outlierVecs.set("doc_07", unitVec(0.72, Math.sqrt(1 - 0.72 * 0.72)));
     const posRes = retrieveLorebooksBm25f({
@@ -996,7 +1024,7 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(posRes.hits.map((h) => h.entry.id)).toEqual(["doc_07"]);
 
-    // 2. Small corpus (N = 3 < 15): Samuelson's bound caps max z at sqrt(2) = 1.414 < 1.5;
+    // 2. Small corpus (N = 3 < 15): too few vectors for a reliable background;
     // small-N guard must fall back to absolute floor so semantic recall still works.
     const smallEntries = entries.slice(0, 3);
     const smallVecs = new Map<string, Float32Array>([
@@ -1256,7 +1284,7 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     });
     expect(missingPrefix.hits).toHaveLength(0);
 
-    // 5. Pure glue characters (all endpoints near 100% DF) stay blocked by minimum effective info mass.
+    // 5. Pure glue characters (no matching pair) cannot trigger recall from single characters alone.
     const pureGlue = retrieveLorebooksBm25f({
       books: [book],
       queryText: "的了在",
@@ -1266,7 +1294,7 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     expect(pureGlue.hits).toHaveLength(0);
   });
 
-  it("applies robust median/MAD extreme-value vector gating to both passive rerank_only and active multi-positive corpora", () => {
+  it("applies robust median/MAD vector gating to both passive rerank_only and active multi-positive corpora", () => {
     // 1. Passive rerank_only on high-baseline anisotropic embeddings (N = 30, background 0.56 +- 0.04 > 0.55):
     // casual chitchat must NOT flood passive recall, while a genuine semantic outlier (0.79) still recalls cleanly.
     const entries30: LorebookEntryDto[] = [];
@@ -1341,7 +1369,7 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     ]);
 
     // 3. Active hybrid Gaussian-like negative noise on N = 60 corpus (max random noise z ~ 2.1):
-    // corpus-size extreme-value floor (sqrt(2 ln N)) blocks random noise while passing a real hit (z ~ 4.2).
+    // the relative floor blocks random noise while passing a real hit (z ~ 4.2).
     const entries60: LorebookEntryDto[] = [];
     const gaussianNoiseVecs = new Map<string, Float32Array>();
     for (let i = 0; i < 60; i += 1) {

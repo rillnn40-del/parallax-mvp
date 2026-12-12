@@ -561,7 +561,7 @@ export async function runRpPerturbationBenchmark(): Promise<RpPerturbationBenchm
     }
   }
 
-  // Passive negatives (zero reranker — rerank_only must stay 100% silent on casual chat)
+  // Passive negatives (no reranker)
   const passiveNegQueries = [
     "今天早上醒来觉得睡得挺香，顺手倒了杯温水喝",
     "窗外好像有点起风了，晚上记得早点把窗户关上休息",
@@ -592,7 +592,7 @@ export async function runRpPerturbationBenchmark(): Promise<RpPerturbationBenchm
 
   return {
     corpusSize: entries.length,
-    familyCount: 3,
+    familyCount: familyWorst.size,
     ambigMultiCandidateRecallAt40: ambigTotal > 0 ? ambigHit40 / ambigTotal : 0,
     perturbationWorstCaseIn40,
     disambiguationRecallAt1: disambigR1 / disambigCases.length,
