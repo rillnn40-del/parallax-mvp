@@ -1409,7 +1409,36 @@ describe("query instruction formatting & read_entry charOffset slicing", () => {
     expect(activePos.hits.map((h) => h.entry.id)).toEqual(["gn_18"]);
   });
 
-  it("caps KWIC per-surface repeat bonus so multi-term coverage beats single-term spam while preserving dense late-body single-term clusters", () => {
+  it("keeps complete deep matches after frequent mentions and Unicode expansions", () => {
+    const repeated = "船队靠岸，码头照旧轮班。".repeat(80);
+    const body = `${repeated}终章：船队找到了ﬂower印记。${"雾".repeat(150)}`;
+    const snippet = buildKwicSnippet(body, new Map([["w:船队", 1], ["w:flower", 2]]));
+    expect(snippet).toContain("终章：船队找到了ﬂower印记");
+    expect(snippet).not.toContain("flower");
+    const decomposed = "Cafe\u0301";
+    expect(buildKwicSnippet(
+      `${"🌊".repeat(50)}${decomposed}${"风".repeat(50)}`,
+      new Map([["w:café", 1]]),
+      [],
+      4,
+    )).toContain(decomposed);
+
+    const late = `${repeated}终章：船队船队船队。${"雾".repeat(150)}`;
+    expect(buildKwicSnippet(late, new Map([["w:船队", 1]]), [], 16)).toContain("终章");
+  });
+
+  it("centers on the entire match and never scores a clipped second term", () => {
+    const term = "silver lighthouse";
+    const body = `${"🌊".repeat(50)}${term}${"🌊".repeat(50)}`;
+    const snippet = buildKwicSnippet(body, new Map([[`p:${term}`, 3]]), [], 20);
+    expect(snippet).toContain(term);
+    expect(snippet).not.toMatch(/\p{Surrogate}/u);
+    const words = new Map([["w:灯", 1], ["w:lighthouse", 2]]);
+    const text = `灯${"风".repeat(17)}lighthouse${"雨".repeat(50)}灯与lighthouse`;
+    expect(buildKwicSnippet(text, words, [], 20)).toContain("灯与lighthouse");
+  });
+
+  it("uses repeat density only to break ties in distinct-term KWIC coverage", () => {
     const body = [
       "外貌：生有黑白长发与一对黑色龙角，左侧头发垂落肩前。",
       "日常记事：".repeat(30),

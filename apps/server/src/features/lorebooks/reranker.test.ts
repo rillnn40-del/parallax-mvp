@@ -211,7 +211,7 @@ describe("reranker client contract & fail-open behavior", () => {
     expect(calls).toBe(0);
   });
 
-  it("posts standard /rerank payload, caps document count/length, deduplicates indices, and reorders descending", async () => {
+  it("posts standard /rerank payload, caps document count/length, deduplicates indices, and limits the fused ranking", async () => {
     let capturedUrl = "";
     let capturedBody: Record<string, unknown> = {};
     const candidates = Array.from({ length: RERANK_MAX_DOCUMENTS + 5 }, (_, idx) => ({
@@ -244,13 +244,17 @@ describe("reranker client contract & fail-open behavior", () => {
 
     expect(capturedUrl).toBe("https://api.example.com/v1/rerank");
     expect(capturedBody["return_documents"]).toBe(false);
-    expect(capturedBody["top_n"]).toBe(3);
+    expect(capturedBody["top_n"]).toBe(RERANK_MAX_DOCUMENTS);
     const sentDocs = capturedBody["documents"] as string[];
     expect(sentDocs).toHaveLength(RERANK_MAX_DOCUMENTS);
     expect(Array.from(sentDocs[0]!).length).toBeLessThanOrEqual(RERANK_DOC_MAX_CHARS);
     expect(res.applied).toBe(true);
     expect(res.degradedReason).toBeNull();
-    expect(res.items.map((i) => i.id)).toEqual(["doc_2", "doc_4", "doc_0"]);
+    expect(res.items.map((i) => [i.id, i.score])).toEqual([
+      ["doc_2", 0.97],
+      ["doc_0", 0.62],
+      ["doc_4", 0.91],
+    ]);
   });
 
   it("fails open back to original candidate order on out-of-bounds indices, empty results, timeout, and SSRF blocks", async () => {
@@ -312,6 +316,42 @@ describe("reranker client contract & fail-open behavior", () => {
     expect(ssrf.applied).toBe(false);
     expect(ssrf.degradedReason).toBe("upstream_error");
     expect(ssrf.items.map((i) => i.id)).toEqual(["first", "second"]);
+  });
+
+  it("puts distinct match evidence before boilerplate without repeating the lead", () => {
+    const lead = "开头的航海日志。";
+    const excerpt = "…夜里在码头发现一封密信…";
+    const text = formatLorebookRerankDocument({
+      title: "航船",
+      kwicSnippet: excerpt,
+      fallbackContent: lead.repeat(120),
+    });
+    expect(text.startsWith(`航船\n${excerpt}\n${lead}`)).toBe(true);
+    expect(Array.from(text).length).toBeLessThanOrEqual(RERANK_DOC_MAX_CHARS);
+  });
+
+  it("uses first-stage rank for close calls only after filtering on raw relevance", async () => {
+    const candidates = ["first", "second", "other"].map((id) => ({ id, text: id }));
+    const rank = (scores: number[]) => rerankCandidates({
+      query: "星港",
+      candidates,
+      topN: 1,
+      slot: makeSlot(),
+      lookupFn: SAFE_LOOKUP,
+      fetchImpl: async (_url, init) => {
+        const { top_n } = JSON.parse(String(init?.body)) as { top_n: number };
+        const results = scores.map((relevance_score, index) => ({ index, relevance_score }))
+          .sort((a, b) => b.relevance_score - a.relevance_score).slice(0, top_n);
+        return Response.json({ results });
+      },
+    });
+    expect((await rank([0.78, 0.8, 0.76])).items).toEqual([
+      { id: "first", index: 0, score: 0.78 },
+    ]);
+    expect((await rank([0.32, 0.9, 0.16])).items[0]?.id).toBe("second");
+    expect((await rank([0.14, 0.16, 0.1])).items[0]?.id).toBe("second");
+    expect((await rank([0.14, 0.1, 0])).abstained).toBe(true);
+    expect((await rank([4, 4.1, -1])).items[0]?.id).toBe("second");
   });
 
   it("supports deterministic faux reranking and preserves strict mustInclude boundary inside tool-retrieval", async () => {

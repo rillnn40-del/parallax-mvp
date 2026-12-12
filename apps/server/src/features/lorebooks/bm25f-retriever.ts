@@ -33,8 +33,6 @@ const MIN_LEXICAL_INFO_MASS = 0.1;
 const MUST_INCLUDE_KWIC_BOOST = 2.0;
 const KWIC_BOUNDARY_SLACK = 12;
 const MAX_KWIC_OUTPUT_CHARS = 158;
-const MAX_KWIC_MATCHES_PER_TERM = 48;
-const KWIC_SINGLE_REPEAT_BONUS = 0.05;
 const MAX_CACHED_SNAPSHOTS = 8;
 const SCORE_EPSILON = 1e-9;
 
@@ -45,6 +43,7 @@ const CJK_RUN_RE =
 const PHRASE_GAP_RE = /^[ \t-]+$/u;
 const SENTENCE_BOUNDARY_RE = /[。！？；.!?;:\n]/u;
 
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const zhWordSegmenter = new Intl.Segmenter("zh-CN", { granularity: "word" });
 const vectorArrayCache = new WeakMap<readonly number[], Float32Array>();
 const entryContentDigestCache = new WeakMap<
@@ -908,6 +907,62 @@ function docMatchesAllTerms(
   return true;
 }
 
+function bestKwicStart(
+  normalized: string,
+  offsets: Uint32Array | undefined,
+  surfaceWeights: ReadonlyMap<string, number>,
+  width: number,
+  starts: number,
+): number | null {
+  // Difference arrays: [first, after) covers all windows containing this match.
+  // Merge overlapping ranges for IDF; count repeats only to break coverage ties.
+  const weights = new Float64Array(starts + 1);
+  const counts = new Int32Array(starts + 1);
+  for (const [surface, weight] of surfaceWeights) {
+    let coveredUntil = 0;
+    let from = 0;
+    while (from < normalized.length) {
+      const idx = normalized.indexOf(surface, from);
+      if (idx < 0) break;
+      from = idx + surface.length;
+      const matchEnd = offsets ? offsets[from - 1]! + 1 : from;
+      const first = Math.max(0, matchEnd - width);
+      const after = Math.min(starts, (offsets?.[idx] ?? idx) + 1);
+      if (first >= after) continue;
+      counts[first]! += 1;
+      counts[after]! -= 1;
+      weights[Math.max(first, coveredUntil)]! += weight;
+      weights[after]! -= weight;
+      coveredUntil = after;
+    }
+  }
+
+  let score = 0;
+  let count = 0;
+  let bestScore = 0;
+  let bestCount = 0;
+  // Center within the first best contiguous run, favoring intact document edges.
+  let left = 0;
+  let right = 0;
+  for (let i = 0; i < starts; i++) {
+    score += weights[i]!;
+    count += counts[i]!;
+    const tied = Math.abs(score - bestScore) <= SCORE_EPSILON;
+    if (tied ? count > bestCount : score > bestScore) {
+      bestScore = score;
+      bestCount = count;
+      left = i;
+      right = i;
+    } else if (tied && count === bestCount && i === right + 1) {
+      right = i;
+    }
+  }
+  if (bestCount === 0) return null;
+  if (left === 0) return left;
+  if (right === starts - 1) return right;
+  return Math.floor((left + right) / 2);
+}
+
 /**
  * Extracts a compact Unicode-safe Keyword-In-Context snippet from `body` centered
  * around the span maximizing summed IDF weight of matched query and `mustInclude` terms.
@@ -951,99 +1006,42 @@ export function buildKwicSnippet(
     return "";
   }
 
-  const normFull = normalizeText(trimmed);
-  const origChars = Array.from(trimmed);
-  const normFullChars = Array.from(normFull);
-  // Use single-pass normalized string when code-point length is invariant; otherwise map 1:1 per code point.
-  const alignedNorm =
-    normFullChars.length === origChars.length
-      ? normFullChars
-      : origChars.map((ch) => {
-          const mapped = normalizeText(ch);
-          return mapped.length === 1 ? mapped : (mapped[0] ?? " ");
-        });
-  const normJoined =
-    normFullChars.length === origChars.length ? normFull : alignedNorm.join("");
-  const cpToUtf16 = new Int32Array(origChars.length + 1);
-  let utf16Pos = 0;
-  for (let i = 0; i < alignedNorm.length; i += 1) {
-    cpToUtf16[i] = utf16Pos;
-    utf16Pos += alignedNorm[i]!.length;
-  }
-  cpToUtf16[origChars.length] = utf16Pos;
-
-  const utf16ToCp = (target: number): number => {
-    let lo = 0;
-    let hi = origChars.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (cpToUtf16[mid]! < target) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    return lo;
-  };
-
-  interface MatchHit {
-    readonly pos: number;
-    readonly surface: string;
-    readonly weight: number;
-  }
-  const matches: MatchHit[] = [];
-  for (const [surface, weight] of surfaceWeights) {
-    let from = 0;
-    let countForTerm = 0;
-    while (from < normJoined.length && countForTerm < MAX_KWIC_MATCHES_PER_TERM) {
-      const idx = normJoined.indexOf(surface, from);
-      if (idx < 0) {
-        break;
-      }
-      matches.push({ pos: utf16ToCp(idx), surface, weight });
-      from = idx + surface.length;
-      countForTerm += 1;
-    }
-  }
-  if (matches.length === 0) {
-    return "";
-  }
-  matches.sort((a, b) => a.pos - b.pos);
-
-  let bestScore = -1;
-  let bestCenter = matches[0]!.pos;
-  const seenCounts = new Map<string, number>();
-  for (let i = 0; i < matches.length; i += 1) {
-    const startPos = matches[i]!.pos;
-    const limitPos = startPos + windowChars;
-    seenCounts.clear();
-    let score = 0;
-    let lastPos = startPos;
-    for (let j = i; j < matches.length && matches[j]!.pos < limitPos; j += 1) {
-      const item = matches[j]!;
-      lastPos = item.pos;
-      const seen = seenCounts.get(item.surface) ?? 0;
-      if (seen === 0) {
-        score += item.weight;
-      } else {
-        // Bounded geometric decay (sum < 2 * 0.05 = 0.10 * weight) so dense single-term
-        // clusters still outrank sparse mentions without ever overriding distinct-term coverage.
-        score += item.weight * (KWIC_SINGLE_REPEAT_BONUS / 2 ** (seen - 1));
-      }
-      seenCounts.set(item.surface, seen + 1);
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestCenter = Math.floor((startPos + lastPos) / 2);
+  // Search normalized UTF-16, but cut the excerpt in original characters. When
+  // normalization changes length, map each expanded unit back to its source.
+  const normalized = normalizeText(trimmed);
+  const origChars =
+    normalized.length < trimmed.length || /[\p{M}\u{10000}-\u{10FFFF}]/u.test(trimmed)
+      ? Array.from(graphemeSegmenter.segment(trimmed), ({ segment }) => segment)
+      : trimmed;
+  const width = Math.min(
+    Math.floor(windowChars),
+    MAX_KWIC_OUTPUT_CHARS - 2,
+    origChars.length,
+  );
+  if (!Number.isFinite(width) || width < 1) return "";
+  let offsets: Uint32Array | undefined;
+  if (normalized.length !== origChars.length || origChars !== trimmed) {
+    offsets = new Uint32Array(normalized.length);
+    let pos = 0;
+    for (let i = 0; i < origChars.length; i++) {
+      const end = pos + normalizeText(origChars[i]!).length;
+      while (pos < end) offsets[pos++] = i;
     }
   }
 
-  let start = Math.max(0, bestCenter - Math.floor(windowChars / 2));
-  let end = Math.min(origChars.length, start + windowChars);
-  start = Math.max(0, end - windowChars);
-
+  const best = bestKwicStart(
+    normalized,
+    offsets,
+    surfaceWeights,
+    width,
+    origChars.length - width + 1,
+  );
+  if (best === null) return "";
+  let start = best;
+  let end = start + width;
   if (start > 0) {
-    const scanStart = Math.max(0, start - KWIC_BOUNDARY_SLACK);
+    const slack = Math.min(KWIC_BOUNDARY_SLACK, MAX_KWIC_OUTPUT_CHARS - width - 2);
+    const scanStart = Math.max(0, start - slack);
     for (let i = start; i > scanStart; i -= 1) {
       if (SENTENCE_BOUNDARY_RE.test(origChars[i - 1]!)) {
         start = i;
@@ -1061,12 +1059,15 @@ export function buildKwicSnippet(
     }
   }
 
-  const rawSlice = origChars.slice(start, end).join("").replace(/\s+/gu, " ").trim();
+  const excerpt = origChars.slice(start, end);
+  const rawSlice = (typeof excerpt === "string" ? excerpt : excerpt.join(""))
+    .replace(/\s+/gu, " ")
+    .trim();
   if (rawSlice.length === 0) {
     return "";
   }
   const decorated = `${start > 0 ? "…" : ""}${rawSlice}${end < origChars.length ? "…" : ""}`;
-  return truncateCodePoints(decorated, Math.min(MAX_KWIC_OUTPUT_CHARS, windowChars + 18));
+  return truncateCodePoints(decorated, MAX_KWIC_OUTPUT_CHARS);
 }
 
 /**

@@ -20,11 +20,9 @@ const MIN_PREFIX_SUMMARY_DEDUP_CHARS = 16;
  */
 export const DEFAULT_RERANK_MIN_SCORE = 0.15;
 /**
- * Relative drop ratio applied only when the top rerank score is confident (`>= 0.50`),
- * pruning low-relevance tail distractors while retaining strong secondary hits.
+ * The relative cutoff only matters when it exceeds the absolute floor.
  */
 export const DEFAULT_RERANK_RELATIVE_MIN_RATIO = 0.28;
-export const DEFAULT_RERANK_CONFIDENT_TOP_SCORE = 0.5;
 export const DEFAULT_RERANK_LOW_CONFIDENCE_CEILING = 0.35;
 
 export type RerankDegradedReason =
@@ -45,6 +43,7 @@ export interface RerankCandidateInput {
 export interface RerankOrderedItem {
   readonly id: string;
   readonly index: number;
+  /** Original model score, before any first-stage rank adjustment. */
   readonly score: number;
 }
 
@@ -124,7 +123,7 @@ function codePointLength(text: string): number {
 
 /**
  * Builds a bounded contextual reranker input combining entity header fields,
- * the entry's leading profile/opening text, and a deduplicated deep-body KWIC excerpt
+ * a deduplicated deep-body KWIC excerpt, then the entry's leading profile/opening text
  * so cross-encoders see both opening traits/definitions and mid/late-body lexical matches.
  */
 export function formatLorebookRerankDocument(args: {
@@ -198,7 +197,7 @@ export function formatLorebookRerankDocument(args: {
   const leadBudget = remaining - 2 - codePointLength(boundedKwic);
   if (leadBudget >= MIN_DUAL_SEGMENT_LEAD_CHARS) {
     const leadSlice = truncateCodePoints(effectiveLead, leadBudget);
-    return `${header}\n${leadSlice}\n${boundedKwic}`;
+    return `${header}\n${boundedKwic}\n${leadSlice}`;
   }
 
   return truncateCodePoints(`${header}\n${boundedKwic}`, RERANK_DOC_MAX_CHARS);
@@ -284,7 +283,8 @@ export async function rerankCandidates(args: {
       model,
       query: cleanQuery,
       documents,
-      top_n: effectiveTopN,
+      // Rank fusion must see all scored candidates, even for a one-result request.
+      top_n: sliced.length,
       return_documents: false,
     }),
     timeoutMs,
@@ -322,23 +322,15 @@ export async function rerankCandidates(args: {
       bestByIndex.set(row.index, row.relevance_score);
     }
   }
-  if (bestByIndex.size === 0) {
-    return buildPassthrough(sliced, effectiveTopN, "invalid_response");
-  }
-
-  const ordered: RerankOrderedItem[] = Array.from(bestByIndex.entries())
-    .toSorted((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0] - b[0]))
-    .map(([index, score]) => ({
-      id: sliced[index]!.id,
-      index,
-      score,
-    }));
-
-  const isUnitInterval = ordered.every(
+  const scored = Array.from(bestByIndex, ([index, score]) => ({
+    id: sliced[index]!.id,
+    index,
+    score,
+  }));
+  const isUnitInterval = scored.every(
     (item) => item.score >= 0 && item.score <= 1,
   );
   if (isUnitInterval) {
-    const topOrdered = ordered.slice(0, effectiveTopN);
     const minScore =
       args.minRelevanceScore !== undefined &&
       Number.isFinite(args.minRelevanceScore)
@@ -349,19 +341,23 @@ export async function rerankCandidates(args: {
       Number.isFinite(args.relativeMinRatio)
         ? Math.max(0, args.relativeMinRatio)
         : DEFAULT_RERANK_RELATIVE_MIN_RATIO;
-    const topScore = topOrdered[0]!.score;
-    const dynamicCutoff =
-      topScore >= DEFAULT_RERANK_CONFIDENT_TOP_SCORE && relativeRatio > 0
-        ? Math.max(minScore, topScore * relativeRatio)
-        : minScore;
-    const kept = topOrdered.filter((item) => item.score >= dynamicCutoff);
-    const filteredOutCount = topOrdered.length - kept.length;
-    const abstained = kept.length === 0 && topOrdered.length > 0;
+    const topScore = Math.max(...bestByIndex.values());
+    const cutoff = Math.max(minScore, topScore * relativeRatio);
+    const kept = scored.filter((item) => item.score >= cutoff);
+    // Apply the reciprocal-rank bonus only to survivors. It cannot revive a
+    // rejected item or change abstention, confidence, or the reported score.
+    const priority = (item: RerankOrderedItem) =>
+      item.score * (1 + 1 / (item.index + 1));
+    kept.sort(
+      (a, b) => priority(b) - priority(a) || b.score - a.score || a.index - b.index,
+    );
+    const filteredOutCount = scored.length - kept.length;
+    const abstained = kept.length === 0;
     const lowConfidence =
       kept.length > 0 && topScore < DEFAULT_RERANK_LOW_CONFIDENCE_CEILING;
     return {
       applied: true,
-      items: kept,
+      items: kept.slice(0, effectiveTopN),
       degradedReason: null,
       abstained,
       lowConfidence,
@@ -369,6 +365,7 @@ export async function rerankCandidates(args: {
     };
   }
 
+  const ordered = scored.sort((a, b) => b.score - a.score || a.index - b.index);
   if (ordered.length < effectiveTopN) {
     for (let i = 0; i < sliced.length && ordered.length < effectiveTopN; i += 1) {
       if (!bestByIndex.has(i)) {
